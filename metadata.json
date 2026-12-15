@@ -1,0 +1,6 @@
+{
+  "name": "FX MOTO ALGERIA",
+  "description": "A 2D side-scrolling motorcycle racing game by FX HAMZA featuring the DRIVER RR sportbike on the Algerian coastal highway.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

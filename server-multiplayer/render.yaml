@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: fx-moto-algeria-multiplayer
+    env: node
+    plan: free
+    rootDir: server-multiplayer
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CLIENT_ORIGINS
+        value: "*"

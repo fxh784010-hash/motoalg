@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { computeEnvironmentState } from './environment';
+import {
+  computeBikeStats,
+  computeRacePlacement,
+  createAiRacers,
+  createInitialPlayerRaceState,
+  HIGHWAY_LANES,
+  stepAiRacers,
+  stepPlayerRacePhysics,
+} from './physics';
+import type { InputState } from './types';
+
+function emptyInput(overrides: Partial<InputState> = {}): InputState {
+  return {
+    accelerate: false,
+    brake: false,
+    laneUp: false,
+    laneDown: false,
+    wheelieHeld: false,
+    ...overrides,
+  };
+}
+
+test('motorcycle accelerates smoothly up to model maxSpeedMps and advances distance', () => {
+  const stats = computeBikeStats('driver_rr', { engine: 1, cvt: 1, tires: 1, brakes: 1 });
+  const player = createInitialPlayerRaceState();
+  const initialSpeed = player.speedMps;
+
+  for (let i = 0; i < 180; i++) {
+    stepPlayerRacePhysics(player, emptyInput({ accelerate: true }), stats, 1 / 60);
+  }
+
+  assert.ok(player.speedMps > initialSpeed);
+  assert.ok(player.speedMps <= stats.maxSpeedMps + 0.1);
+  assert.ok(player.distanceM > 50);
+});
+
+test('braking smoothly slows motorcycle and clamps at 0', () => {
+  const stats = computeBikeStats('tmax', { engine: 1, cvt: 1, tires: 1, brakes: 1 });
+  const player = createInitialPlayerRaceState();
+  player.speedMps = 40;
+
+  for (let i = 0; i < 120; i++) {
+    stepPlayerRacePhysics(player, emptyInput({ brake: true }), stats, 1 / 60);
+  }
+
+  assert.equal(player.speedMps, 0);
+  assert.equal(player.speedKmh, 0);
+});
+
+test('virtual handlebar steering moves smoothly across all 4 highway lanes and clamps within [0, 3]', () => {
+  const stats = computeBikeStats('driver_sport', { engine: 1, cvt: 1, tires: 1, brakes: 1 });
+  const player = createInitialPlayerRaceState();
+
+  for (let i = 0; i < 90; i++) {
+    stepPlayerRacePhysics(player, emptyInput({ steerAxis: -1 }), stats, 1 / 60);
+  }
+  assert.equal(player.lanePos, 0);
+  assert.ok(player.steerAngleDeg < -20);
+
+  for (let i = 0; i < 180; i++) {
+    stepPlayerRacePhysics(player, emptyInput({ steerAxis: 1 }), stats, 1 / 60);
+  }
+  assert.equal(player.lanePos, HIGHWAY_LANES - 1);
+  assert.ok(player.steerAngleDeg > 20);
+});
+
+test('dedicated wheelie lifts front wheel, scores wheelie points, and touches down cleanly', () => {
+  const stats = computeBikeStats('driver_rr', { engine: 1, cvt: 1, tires: 1, brakes: 1 });
+  const player = createInitialPlayerRaceState();
+  player.speedMps = 26;
+  player.speedKmh = 94;
+
+  for (let i = 0; i < 45; i++) {
+    stepPlayerRacePhysics(player, emptyInput({ accelerate: true, wheelieHeld: true }), stats, 1 / 60);
+  }
+
+  assert.equal(player.isWheelie, true);
+  assert.ok(player.wheelieAngle >= 20);
+  assert.ok(player.wheelieScore > 0);
+
+  let touchedDown = false;
+  for (let i = 0; i < 90; i++) {
+    stepPlayerRacePhysics(player, emptyInput({ accelerate: true, wheelieHeld: false }), stats, 1 / 60);
+    if (player.justTouchedDownStrength > 0) touchedDown = true;
+  }
+
+  assert.equal(player.isWheelie, false);
+  assert.ok(player.wheelieAngle < 1.5);
+  assert.equal(touchedDown, true);
+});
+
+test('AI rival riders race across 4 lanes and placement updates accurately', () => {
+  const player = createInitialPlayerRaceState();
+  const rivals = createAiRacers('driver_rr');
+  assert.equal(rivals.length, 3);
+
+  for (let i = 0; i < 120; i++) {
+    stepAiRacers(rivals, player, 1 / 60);
+  }
+
+  assert.ok(rivals.every((r) => r.distanceM > 20));
+  assert.equal(computeRacePlacement(0, rivals), 4);
+  assert.equal(computeRacePlacement(5000, rivals), 1);
+});
+
+test('environment zones and day-to-night cycle transition smoothly across the race', () => {
+  const start = computeEnvironmentState(0, 3000);
+  assert.equal(start.dayPhase, 'day');
+  assert.ok(start.coastalAlpha > 0.9);
+  assert.equal(start.nightAlpha, 0);
+
+  const mid = computeEnvironmentState(1500, 3000);
+  assert.equal(mid.dayPhase, 'sunset');
+  assert.ok(mid.sunsetAlpha > 0.5);
+  assert.ok(mid.forestAlpha > 0.5);
+
+  const finish = computeEnvironmentState(2900, 3000);
+  assert.equal(finish.dayPhase, 'night');
+  assert.ok(finish.nightAlpha > 0.9);
+  assert.ok(finish.headlightIntensity > 0.9);
+  assert.ok(finish.streetLightIntensity > 0.9);
+  assert.ok(finish.modernAlpha > 0.9);
+});
