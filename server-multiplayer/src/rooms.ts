@@ -554,6 +554,12 @@ export class MultiplayerRoomManager {
     return room ? this.toRoomSnapshot(room, nowMs) : null;
   }
 
+  public getRoomResults(roomCode: string): MultiplayerStanding[] | null {
+    const room = this.rooms.get(roomCode);
+    if (!room || room.phase !== 'finished') return null;
+    return this.computeStandings(room);
+  }
+
   private createInternalRoom(hostPlayerId: string, maxPlayers: MatchSize, _nowMs: number): InternalRoom {
     let code = '';
     do {

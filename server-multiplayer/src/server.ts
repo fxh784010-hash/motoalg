@@ -1,6 +1,6 @@
 import http from 'node:http';
 import cors from 'cors';
-import express from 'express';
+import express, { type Request, type Response } from 'express';
 import { Server } from 'socket.io';
 import { type MatchSize, MP_EVENTS } from './protocol.js';
 import { MultiplayerRoomManager } from './rooms.js';
@@ -18,7 +18,7 @@ app.use(
   })
 );
 
-app.get('/health', (_req, res) => {
+app.get('/health', (_req: Request, res: Response) => {
   res.json({
     ok: true,
     service: 'fx-moto-algeria-multiplayer',
@@ -65,6 +65,15 @@ io.on('connection', (socket) => {
       serverTimeMs: Date.now(),
       activeRoom,
     });
+    if (activeRoom?.phase === 'finished') {
+      const standings = manager.getRoomResults(activeRoom.roomCode);
+      if (standings) {
+        socket.emit(MP_EVENTS.RACE_RESULTS, {
+          roomCode: activeRoom.roomCode,
+          standings,
+        });
+      }
+    }
   });
 
   socket.on(MP_EVENTS.MATCHMAKING_JOIN, (payload: { mode?: MatchSize; bikeId?: unknown; riderStyle?: unknown; nickname?: unknown } = {}) => {
@@ -181,6 +190,15 @@ io.on('connection', (socket) => {
     if (snap) {
       void socket.join(snap.roomCode);
       socket.emit(MP_EVENTS.ROOM_STATE, snap);
+      if (snap.phase === 'finished') {
+        const standings = manager.getRoomResults(snap.roomCode);
+        if (standings) {
+          socket.emit(MP_EVENTS.RACE_RESULTS, {
+            roomCode: snap.roomCode,
+            standings,
+          });
+        }
+      }
     }
   });
 

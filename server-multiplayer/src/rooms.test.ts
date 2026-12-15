@@ -58,3 +58,55 @@ test('private room creation, joining, capacity enforcement, and reconnection res
   assert.equal(rejoined.activeRoom?.roomCode, code);
   assert.equal(rejoined.activeRoom?.players.find((p) => p.playerId === 'alpha')?.connected, true);
 });
+
+test('4P matchmaking, queue cancellation, countdown ticks, and disconnect grace-period expiry work cleanly', () => {
+  const mgr = new MultiplayerRoomManager();
+  for (let i = 1; i <= 5; i++) {
+    mgr.handleHello(`sock-${i}`, {
+      playerId: `racer-${i}`,
+      nickname: `Racer${i}`,
+      bikeId: i % 2 === 0 ? 'tmax' : 'driver_rr',
+      riderStyle: 'track_blue',
+    }, 1000);
+  }
+
+  // Queue 1, cancel, verify removed
+  const j1 = mgr.joinMatchmaking('sock-1', 4, 'driver_rr', 'track_blue', 'Racer1', 1010);
+  assert.equal(j1.queuedMode, 4);
+  assert.equal(j1.queuedCount, 1);
+  assert.equal(mgr.removeFromQueues('racer-1'), 4);
+  assert.deepEqual(mgr.getQueuePlayerIds(4), []);
+
+  // Re-queue 4 players -> forms 4-player match with distinct grid slots 0..3
+  mgr.joinMatchmaking('sock-1', 4, 'driver_rr', 'track_blue', 'Racer1', 1020);
+  mgr.joinMatchmaking('sock-2', 4, 'tmax', 'track_black', 'Racer2', 1030);
+  const q3 = mgr.joinMatchmaking('sock-3', 4, 'driver_sport', 'vest_blue', 'Racer3', 1040);
+  assert.equal(q3.queuedCount, 3);
+
+  const q4 = mgr.joinMatchmaking('sock-4', 4, 'driver_rr', 'track_blue', 'Racer4', 1050);
+  assert.ok(q4.matchedRoom);
+  assert.equal(q4.matchedRoom.maxPlayers, 4);
+  assert.equal(q4.matchedRoom.players.length, 4);
+  assert.deepEqual(
+    q4.matchedRoom.players.map((p) => p.laneSlot),
+    [0, 1, 2, 3]
+  );
+
+  // Verify countdown progression (3 -> 2 -> 1 -> race start)
+  const c3 = mgr.stepRooms(1100);
+  assert.equal(c3.countdownUpdates[0]?.secondsLeft, 3);
+  const c2 = mgr.stepRooms(2100);
+  assert.equal(c2.countdownUpdates[0]?.secondsLeft, 2);
+  const c1 = mgr.stepRooms(3100);
+  assert.equal(c1.countdownUpdates[0]?.secondsLeft, 1);
+  const go = mgr.stepRooms(4100);
+  assert.equal(go.startedRooms.length, 1);
+
+  // Verify disconnect removes player only after 20s grace period expires
+  mgr.handleDisconnect('sock-4', 5000);
+  mgr.stepRooms(15_000);
+  assert.equal(mgr.getRoomSnapshot(q4.matchedRoom.roomCode)?.players.length, 4);
+  mgr.stepRooms(26_000);
+  assert.equal(mgr.getRoomSnapshot(q4.matchedRoom.roomCode)?.players.length, 3);
+});
+
