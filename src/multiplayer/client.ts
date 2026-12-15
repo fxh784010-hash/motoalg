@@ -59,11 +59,11 @@ type RaceResultsCallback = (payload: RaceResultsBroadcast) => void;
 function readInitialServerUrl(): string {
   const envUrl =
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_MULTIPLAYER_SERVER_URL
-      ? String(import.meta.env.VITE_MULTIPLAYER_SERVER_URL).trim()
+      ? String(import.meta.env.VITE_MULTIPLAYER_SERVER_URL).trim().replace(/\/+$/, '')
       : '';
   if (envUrl) return envUrl;
   if (typeof window !== 'undefined' && window.localStorage) {
-    return (window.localStorage.getItem(STORAGE_URL_KEY) ?? '').trim();
+    return (window.localStorage.getItem(STORAGE_URL_KEY) ?? '').trim().replace(/\/+$/, '');
   }
   return '';
 }
@@ -256,12 +256,13 @@ export class MultiplayerClient {
     this.emit();
 
     const socket = io(this.serverUrl, {
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
+      upgrade: true,
       reconnection: true,
       reconnectionAttempts: 8,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 6000,
-      timeout: 10000,
+      timeout: 25000,
     });
 
     this.socket = socket;

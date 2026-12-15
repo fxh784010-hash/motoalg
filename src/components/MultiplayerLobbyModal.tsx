@@ -39,9 +39,15 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   const [joinCode, setJoinCode] = useState('');
 
   useEffect(() => {
+    const initial = multiplayerClient.getState();
+    if (initial.status === 'disconnected' && isValidServerUrl(initial.serverUrl)) {
+      multiplayerClient.connect(selectedBike, selectedRider);
+    }
     return multiplayerClient.subscribe((next) => {
       setMp(next);
     });
+    // Connect once on modal open when configured; manual Disconnect stays disconnected
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const isConnected = mp.status === 'connected';
@@ -115,7 +121,9 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 ONLINE MULTIPLAYER
               </h2>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                Socket.IO Client · Requires a Deployed Node.js Server (Render)
+                {mp.serverUrl
+                  ? `Socket.IO Client · ${mp.serverUrl}`
+                  : 'Socket.IO Client · Requires a Deployed Node.js Server (Render)'}
               </p>
             </div>
           </div>
