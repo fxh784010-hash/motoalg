@@ -23,12 +23,19 @@ test('2P automatic matchmaking pairs two connected players, runs countdown, vali
   const started = mgr.stepRooms(4200);
   assert.equal(started.startedRooms.length, 1);
 
-  // Anti-cheat: huge teleport distance in 100ms gets clamped cleanly
-  mgr.applyMotionUpdate('sock-1', { d: 2999, v: 500, l: 1, w: 0, p: 0, s: 0, t: 1, b: 0, f: 0, ws: 0, ts: 4300 }, 4300);
+  // Anti-cheat: huge teleport distance in 100ms gets clamped cleanly & spoofed FINISHED flag is stripped
+  mgr.applyMotionUpdate('sock-1', { d: 2999, v: 500, l: 1, w: 0, p: 0, s: 0, t: 1, b: 0, f: 0b1100, ws: 0, ts: 4300 }, 4300);
   const snap = mgr.stepRooms(4300).snapshots[0];
   const p1Motion = snap.racers.find((r) => r.id === 'p1')!;
   assert.ok(p1Motion.d < 30, `expected teleport distance to be clamped, got ${p1Motion.d}`);
   assert.ok(p1Motion.v <= 68);
+  assert.equal(p1Motion.f & 0b0100, 0, 'spoofed MOTION_FLAG_FINISHED must be stripped');
+  assert.equal(p1Motion.f & 0b1000, 0b1000, 'MOTION_FLAG_BURNOUT must be preserved');
+
+  // Invalid room codes rejected early for a fresh session
+  mgr.handleHello('sock-bad', { playerId: 'p-bad', nickname: 'Test', bikeId: 'driver_rr', riderStyle: 'track_blue' }, 4340);
+  const badRoom = mgr.joinRoom('sock-bad', 'bad$code!', 'driver_rr', 'track_blue', 'Test', 4350);
+  assert.equal(badRoom.error, 'Invalid room code format.');
 });
 
 test('private room creation, joining, capacity enforcement, and reconnection restore seat', () => {

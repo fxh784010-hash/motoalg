@@ -60,6 +60,9 @@ export interface MotorcycleAudioProfile {
   pitchAtRedline: number;
   /** Subtle distortion warmth (0 = clean smooth, 0.25 = sporty bark, 0.14 = 2-stroke buzz) */
   driveAmount: number;
+  /** Idle pulse cadence frequency (Hz) & modulation depth for natural "tak tak tak" idle beat */
+  idleCadenceHz: number;
+  idlePulseDepth: number;
   /** Exhaust pop resonance pitch & burst envelope */
   popFilterHz: number;
   popRateMin: number;
@@ -85,6 +88,8 @@ export const AUDIO_PROFILES: Record<AudioProfileId, MotorcycleAudioProfile> = {
     pitchAtIdle: 0.68,
     pitchAtRedline: 1.18,
     driveAmount: 0.06,
+    idleCadenceHz: 9.2,
+    idlePulseDepth: 0.14,
     popFilterHz: 320,
     popRateMin: 0.72,
     popRateMax: 0.88,
@@ -179,6 +184,8 @@ export const AUDIO_PROFILES: Record<AudioProfileId, MotorcycleAudioProfile> = {
     pitchAtIdle: 0.94,
     pitchAtRedline: 1.58,
     driveAmount: 0.22,
+    idleCadenceHz: 11.6,
+    idlePulseDepth: 0.18,
     popFilterHz: 780,
     popRateMin: 1.05,
     popRateMax: 1.32,
@@ -273,6 +280,8 @@ export const AUDIO_PROFILES: Record<AudioProfileId, MotorcycleAudioProfile> = {
     pitchAtIdle: 1.32,
     pitchAtRedline: 2.15,
     driveAmount: 0.14,
+    idleCadenceHz: 15.8,
+    idlePulseDepth: 0.2,
     popFilterHz: 1280,
     popRateMin: 1.45,
     popRateMax: 1.78,
@@ -350,11 +359,108 @@ export const AUDIO_PROFILES: Record<AudioProfileId, MotorcycleAudioProfile> = {
       },
     },
   },
+
+  vms: {
+    id: 'vms',
+    displayName: 'VMS',
+    characterSummary: 'Smooth urban Algerian scooter midrange engine cadence',
+    placeholderNotice: 'Temporary WAV SFX mapped to dedicated VMS asset slots',
+    highPassHz: 62,
+    lowShelfDb: 2.2,
+    presenceHz: 540,
+    presenceDb: 3.8,
+    presenceQ: 1.3,
+    lowPassIdleHz: 520,
+    lowPassRedlineHz: 2450,
+    lowPassQ: 1.25,
+    pitchAtIdle: 0.84,
+    pitchAtRedline: 1.36,
+    driveAmount: 0.12,
+    idleCadenceHz: 13.0,
+    idlePulseDepth: 0.16,
+    popFilterHz: 560,
+    popRateMin: 0.9,
+    popRateMax: 1.12,
+    popBaseGain: 0.5,
+    slots: {
+      startup: {
+        url: TEMP_WAV_ASSETS.gearshiftRev,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Temp SFX: gearshift-2725 (0.85s–2.3s)',
+        clipStartSec: 0.85,
+        clipEndSec: 2.3,
+        crossfadeSec: 0.03,
+        baseGain: 0.66,
+        baseRate: 0.88,
+      },
+      idleLoop: {
+        url: TEMP_WAV_ASSETS.motocrossLoop,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Temp SFX: motocross-2727 (0.5s–1.7s)',
+        clipStartSec: 0.5,
+        clipEndSec: 1.7,
+        crossfadeSec: 0.08,
+        baseGain: 0.68,
+        baseRate: 0.86,
+      },
+      accelLoop: {
+        url: TEMP_WAV_ASSETS.gearshiftRev,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Temp SFX: gearshift-2725 (4.7s–10.5s)',
+        clipStartSec: 4.7,
+        clipEndSec: 10.5,
+        crossfadeSec: 0.09,
+        baseGain: 0.72,
+        baseRate: 0.88,
+      },
+      highRpmLoop: {
+        url: TEMP_WAV_ASSETS.racingSpeedUp,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Temp SFX: racing-2724 (2.1s–4.5s)',
+        clipStartSec: 2.1,
+        clipEndSec: 4.5,
+        crossfadeSec: 0.08,
+        baseGain: 0.72,
+        baseRate: 0.9,
+      },
+      decelLoop: {
+        url: TEMP_WAV_ASSETS.gearshiftRev,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Temp SFX: gearshift-2725 (11.7s–13.8s)',
+        clipStartSec: 11.7,
+        clipEndSec: 13.8,
+        crossfadeSec: 0.08,
+        baseGain: 0.68,
+        baseRate: 0.9,
+      },
+      exhaustPop: {
+        url: TEMP_WAV_ASSETS.motocrossLoop,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Temp SFX: motocross-2727 crisp pop',
+        clipStartSec: 3.05,
+        clipEndSec: 3.3,
+        crossfadeSec: 0.01,
+        baseGain: 0.56,
+        baseRate: 0.95,
+      },
+      shutdown: {
+        url: TEMP_WAV_ASSETS.motocrossLoop,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Temp SFX: motocross-2727 (17.3s–19.3s)',
+        clipStartSec: 17.3,
+        clipEndSec: 19.3,
+        crossfadeSec: 0.02,
+        baseGain: 0.64,
+        baseRate: 0.88,
+      },
+    },
+  },
 };
 
 export const AUDIO_PROFILE_LIST: MotorcycleAudioProfile[] = [
   AUDIO_PROFILES.tmax,
   AUDIO_PROFILES.driver_rr,
+  AUDIO_PROFILES.vms,
   AUDIO_PROFILES.peugeot_103,
 ];
 
@@ -382,6 +488,8 @@ export interface EngineTelemetryInput {
   throttle: number; // 0..1
   brakePressure: number; // 0..1
   isWheelie: boolean;
+  isBurnout?: boolean;
+  burnoutIntensity?: number;
 }
 
 export interface EngineMixResult {
@@ -392,6 +500,9 @@ export interface EngineMixResult {
   accelGain: number;
   highRpmGain: number;
   decelGain: number;
+  idlePulseDepth: number;
+  brakeSquealGain: number;
+  burnoutScreechGain: number;
 }
 
 function clamp01(v: number): number {
@@ -405,7 +516,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 /**
  * Pure DSP mix calculation so engine RPM, crossfade gains, pitch curve,
- * and low-pass sweep are deterministic and unit-testable.
+ * low-pass sweep, idle cadence pulse, and tire burnout/brake mix are deterministic.
  */
 export function computeEngineMix(
   profile: MotorcycleAudioProfile,
@@ -415,12 +526,16 @@ export function computeEngineMix(
   const speedRatio = clamp01(input.speedKmh / maxSpd);
   const throttle = clamp01(input.throttle);
   const brake = clamp01(input.brakePressure);
+  const isBurnout = Boolean(input.isBurnout);
+  const burnoutIntensity = clamp01(input.burnoutIntensity ?? (isBurnout ? throttle : 0));
 
-  // Throttle & wheelie load raise engine RPM realistically ahead of wheel speed
-  const loadBoost = throttle * 0.16 + (input.isWheelie ? 0.08 : 0) - brake * 0.12;
-  const rpm = clamp01(speedRatio * 0.88 + loadBoost);
+  // Throttle, wheelie load, and rear-wheel burnout spin raise engine RPM realistically
+  const loadBoost = throttle * 0.16 + (input.isWheelie ? 0.08 : 0) - (isBurnout ? 0 : brake * 0.12);
+  const baseRpm = clamp01(speedRatio * 0.88 + loadBoost);
+  const rpm = isBurnout ? Math.max(baseRpm, 0.56 + burnoutIntensity * 0.36) : baseRpm;
 
-  const isDecelerating = (throttle < 0.12 && speedRatio > 0.18) || (brake > 0.1 && speedRatio > 0.08);
+  const isDecelerating =
+    !isBurnout && ((throttle < 0.12 && speedRatio > 0.18) || (brake > 0.1 && speedRatio > 0.08));
 
   // Smooth equal-feel crossfades across idle -> accel -> highRpm -> decel
   const idleGain = (1 - smoothstep(0.08, 0.45, rpm)) * (isDecelerating ? 0.65 : 1);
@@ -435,7 +550,19 @@ export function computeEngineMix(
 
   const filterCutoffHz =
     profile.lowPassIdleHz +
-    (profile.lowPassRedlineHz - profile.lowPassIdleHz) * Math.pow(rpm, 0.85) * (isDecelerating ? 0.72 : 1);
+    (profile.lowPassRedlineHz - profile.lowPassIdleHz) *
+      Math.pow(rpm, 0.85) *
+      (isDecelerating ? 0.72 : 1);
+
+  // Natural idle combustion cadence fades away smoothly as RPM climbs
+  const idlePulseDepth = profile.idlePulseDepth * (1 - smoothstep(0.06, 0.32, rpm));
+
+  // Progressive tire brake pad friction & burnout tire screech gains
+  const brakeSquealGain =
+    !isBurnout && brake > 0.2 && input.speedKmh > 14
+      ? clamp01((brake - 0.2) * 0.8) * smoothstep(14, 75, input.speedKmh) * 0.38
+      : 0;
+  const burnoutScreechGain = isBurnout ? 0.28 + burnoutIntensity * 0.65 : 0;
 
   return {
     rpmNormalized: rpm,
@@ -445,6 +572,9 @@ export function computeEngineMix(
     accelGain,
     highRpmGain,
     decelGain,
+    idlePulseDepth,
+    brakeSquealGain,
+    burnoutScreechGain,
   };
 }
 

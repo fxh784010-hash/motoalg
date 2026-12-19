@@ -83,6 +83,7 @@ export interface UpgradeSpec {
 
 export const UPGRADE_SPECS: UpgradeSpec[] = [
   { key: 'engine', label: 'Engine', baseCost: 220, maxLevel: 4 },
+  { key: 'oil', label: 'Oil', baseCost: 130, maxLevel: 4 },
   { key: 'cvt', label: 'CVT', baseCost: 180, maxLevel: 4 },
   { key: 'tires', label: 'Tires', baseCost: 150, maxLevel: 4 },
   { key: 'brakes', label: 'Brakes', baseCost: 140, maxLevel: 4 },
@@ -103,6 +104,7 @@ const DEFAULT_UPGRADES: UpgradeLevels = {
   cvt: 1,
   tires: 1,
   brakes: 1,
+  oil: 1,
 };
 
 export const DEFAULT_SAVE_DATA: GarageSaveData = {
@@ -154,6 +156,7 @@ function normalizeUpgrades(raw?: Partial<UpgradeLevels>): UpgradeLevels {
     cvt: clampLvl(raw?.cvt),
     tires: clampLvl(raw?.tires),
     brakes: clampLvl(raw?.brakes),
+    oil: clampLvl(raw?.oil),
   };
 }
 

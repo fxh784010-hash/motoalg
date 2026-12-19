@@ -11,18 +11,19 @@ import type {
 export const RACE_LENGTH_M = 3000;
 export const HIGHWAY_LANES = 4;
 
-export function computeBikeStats(bikeId: BikeModelId, upgrades: UpgradeLevels): BikeStats {
+export function computeBikeStats(bikeId: BikeModelId, upgrades: Partial<UpgradeLevels>): BikeStats {
   const spec = getBikeSpec(bikeId);
-  const eng = Math.max(1, Math.min(4, upgrades.engine)) - 1;
-  const cvt = Math.max(1, Math.min(4, upgrades.cvt)) - 1;
-  const tires = Math.max(1, Math.min(4, upgrades.tires)) - 1;
-  const brakes = Math.max(1, Math.min(4, upgrades.brakes)) - 1;
+  const eng = Math.max(1, Math.min(4, upgrades.engine ?? 1)) - 1;
+  const cvt = Math.max(1, Math.min(4, upgrades.cvt ?? 1)) - 1;
+  const tires = Math.max(1, Math.min(4, upgrades.tires ?? 1)) - 1;
+  const brakes = Math.max(1, Math.min(4, upgrades.brakes ?? 1)) - 1;
+  const oil = Math.max(1, Math.min(4, upgrades.oil ?? 1)) - 1;
 
-  const maxSpeedKmh = spec.baseTopSpeedKmh + eng * 10 + cvt * 4;
+  const maxSpeedKmh = spec.baseTopSpeedKmh + eng * 10 + cvt * 4 + oil * 2;
   return {
     maxSpeedKmh,
     maxSpeedMps: maxSpeedKmh / 3.6,
-    accelRate: spec.baseAccel + eng * 2.5 + cvt * 2.5,
+    accelRate: spec.baseAccel + eng * 2.5 + cvt * 2.5 + oil * 1.2,
     brakeRate: 42 + brakes * 7,
     laneSpeed: 4.8 + tires * 0.65,
     wheelieRiseRate: 48 + (spec.baseWheelieEase - 80) * 0.8 + cvt * 4,
@@ -46,8 +47,11 @@ export function createInitialPlayerRaceState(): PlayerRaceState {
     suspensionOffset: 0,
     suspensionVel: 0,
     wheelSpinRad: 0,
+    rearWheelSpinRad: 0,
     isWheelie: false,
     isBraking: false,
+    isBurnout: false,
+    burnoutIntensity: 0,
     throttleRamp: 0,
     brakeRamp: 0,
     steerAngleDeg: 0,
@@ -69,32 +73,62 @@ export function stepPlayerRacePhysics(
 
   player.justTouchedDownStrength = 0;
 
-  // 1. Speed, analog-like throttle & progressive braking
+  // 1. Progressive throttle, progressive braking, smooth coasting & stationary burnout
   const rawThrottle = Math.max(0, Math.min(1, input.throttle ?? (input.accelerate ? 1 : 0)));
   const rawBrake = Math.max(0, Math.min(1, input.brakePressure ?? (input.brake ? 1 : 0)));
 
-  if (rawBrake > 0.02) {
-    player.brakeRamp = Math.min(1, player.brakeRamp + 3.4 * dt);
-    player.throttleRamp = Math.max(0, player.throttleRamp - 5 * dt);
+  // Stationary / low-speed burnout: holding both brake and throttle together locks front brake & spins rear tire
+  const doingBurnout = rawBrake > 0.25 && rawThrottle > 0.22 && player.speedMps < 2.2;
+
+  if (doingBurnout) {
+    player.brakeRamp = Math.min(1, player.brakeRamp + 4.0 * dt);
+    player.throttleRamp = Math.min(rawThrottle, player.throttleRamp + 2.4 * dt);
     player.isBraking = true;
-    const brakeCurve = 0.35 + 0.65 * player.brakeRamp;
-    player.speedMps = Math.max(0, player.speedMps - stats.brakeRate * rawBrake * brakeCurve * dt);
+    player.isBurnout = true;
+    player.speedMps = Math.max(0, player.speedMps - stats.brakeRate * 1.35 * dt);
+    player.burnoutIntensity = Math.max(0.25, Math.min(1, player.throttleRamp));
+  } else if (rawBrake > 0.02) {
+    // Progressive brake bite: light tap gives gentle slowdown; holding/dragging smoothly builds stopping power
+    const targetBrake = rawBrake;
+    if (player.brakeRamp < targetBrake) {
+      player.brakeRamp = Math.min(targetBrake, player.brakeRamp + 2.3 * dt);
+    } else {
+      player.brakeRamp = Math.max(targetBrake, player.brakeRamp - 4.2 * dt);
+    }
+    player.throttleRamp = Math.max(0, player.throttleRamp - 4.8 * dt);
+    player.isBraking = true;
+    player.isBurnout = false;
+    player.burnoutIntensity = 0;
+    const brakeCurve = 0.22 + 0.78 * Math.pow(player.brakeRamp, 1.15);
+    player.speedMps = Math.max(0, player.speedMps - stats.brakeRate * brakeCurve * dt);
   } else if (rawThrottle > 0.02) {
-    player.brakeRamp = Math.max(0, player.brakeRamp - 6 * dt);
-    player.throttleRamp = Math.min(1, player.throttleRamp + 2.6 * dt);
+    player.brakeRamp = Math.max(0, player.brakeRamp - 5.5 * dt);
+    // Smooth progressive throttle ramp: light tap stays gentle, sustained press builds progressively toward target
+    const targetThrottle = rawThrottle;
+    if (player.throttleRamp < targetThrottle) {
+      player.throttleRamp = Math.min(targetThrottle, player.throttleRamp + 1.55 * dt);
+    } else {
+      player.throttleRamp = Math.max(targetThrottle, player.throttleRamp - 3.0 * dt);
+    }
     player.isBraking = false;
-    const analogGain = rawThrottle * (0.45 + 0.55 * player.throttleRamp);
+    player.isBurnout = false;
+    player.burnoutIntensity = 0;
+
+    // Non-linear progressive torque curve (gentle low-end engagement, strong mid/top pull)
+    const progressiveThrottle = Math.pow(player.throttleRamp, 1.35);
     const ratio = Math.min(1, player.speedMps / stats.maxSpeedMps);
-    const torque = 1.18 - 0.62 * ratio * ratio;
+    const torque = 1.15 - 0.6 * ratio * ratio;
     const wheelieSlipstream = player.isWheelie ? 1.03 : 1.0;
-    player.speedMps += stats.accelRate * analogGain * torque * wheelieSlipstream * dt;
+    player.speedMps += stats.accelRate * progressiveThrottle * torque * wheelieSlipstream * dt;
   } else {
-    player.brakeRamp = Math.max(0, player.brakeRamp - 5 * dt);
-    player.throttleRamp = Math.max(0, player.throttleRamp - 3.5 * dt);
+    // Smooth release decay + aerodynamic coasting slowdown (naturally stops cleanly without jerks)
+    player.brakeRamp = Math.max(0, player.brakeRamp - 4.5 * dt);
+    player.throttleRamp = Math.max(0, player.throttleRamp - 2.6 * dt);
     player.isBraking = false;
-    // Natural engine braking & aerodynamic drag down to idle coasting roll (5 m/s)
-    const drag = 2.4 + 0.045 * player.speedMps;
-    player.speedMps = Math.max(5, player.speedMps - drag * dt);
+    player.isBurnout = false;
+    player.burnoutIntensity = 0;
+    const drag = player.speedMps > 0.1 ? 1.85 + 0.045 * player.speedMps : 0;
+    player.speedMps = Math.max(0, player.speedMps - drag * dt);
   }
 
   if (player.speedMps > stats.maxSpeedMps) {
@@ -107,7 +141,21 @@ export function stepPlayerRacePhysics(
   }
 
   player.distanceM += player.speedMps * dt;
-  player.wheelSpinRad = (player.wheelSpinRad + (player.speedMps / stats.wheelRadiusM) * dt) % (Math.PI * 2);
+
+  // Front wheel strictly tracks forward ground velocity (0 when speed === 0);
+  // Rear wheel spins fast during stationary burnout or matches ground velocity when rolling.
+  const groundSpinStep = (player.speedMps / stats.wheelRadiusM) * dt;
+  if (player.speedMps > 0.02) {
+    player.wheelSpinRad = (player.wheelSpinRad + groundSpinStep) % (Math.PI * 2);
+  }
+  if (player.isBurnout) {
+    const burnoutSpinRate = 24 + player.burnoutIntensity * 42;
+    player.rearWheelSpinRad = (player.rearWheelSpinRad + burnoutSpinRate * dt) % (Math.PI * 2);
+  } else if (player.speedMps > 0.02) {
+    player.rearWheelSpinRad = (player.rearWheelSpinRad + groundSpinStep) % (Math.PI * 2);
+  } else {
+    player.rearWheelSpinRad = player.wheelSpinRad;
+  }
 
   // 2. Smooth 4-lane highway steering (0 = top lane .. 3 = bottom lane)
   const keyDir = (input.laneDown ? 1 : 0) - (input.laneUp ? 1 : 0);
@@ -118,7 +166,6 @@ export function stepPlayerRacePhysics(
     const desiredVel = steerInput * stats.laneSpeed;
     player.laneVel += (desiredVel - player.laneVel) * Math.min(1, 14 * dt);
   } else {
-    // Soft damping holds current lane smoothly without snapping
     player.laneVel += (0 - player.laneVel) * Math.min(1, 12 * dt);
   }
 
@@ -131,7 +178,7 @@ export function stepPlayerRacePhysics(
     player.laneVel = Math.min(0, player.laneVel);
   }
 
-  // 3. Dedicated Wheelie control (smooth rise, balance micro-sway, natural touchdown)
+  // 3. Dedicated Wheelie control (smooth rise, natural touchdown)
   const canWheelie = input.wheelieHeld && player.speedKmh >= 22 && rawBrake < 0.05;
   const prevAngle = player.wheelieAngle;
 
@@ -159,13 +206,15 @@ export function stepPlayerRacePhysics(
 
   // 4. Acceleration squat / Brake fork dive & spring-damper suspension
   let targetPitch = 0;
-  if (rawBrake > 0.05 && player.speedMps > 2) targetPitch = -5.2 * Math.max(0.4, rawBrake);
-  else if (rawThrottle > 0.05 && !canWheelie) targetPitch = 2.8 * rawThrottle;
+  if (player.isBurnout) targetPitch = -2.4 * player.burnoutIntensity;
+  else if (rawBrake > 0.05 && player.speedMps > 2) targetPitch = -5.2 * Math.max(0.35, player.brakeRamp);
+  else if (rawThrottle > 0.05 && !canWheelie) targetPitch = 2.8 * player.throttleRamp;
   player.leanPitch += (targetPitch - player.leanPitch) * Math.min(1, 10 * dt);
 
   const springForce = -stats.suspensionStiffness * player.suspensionOffset;
   const dampForce = -stats.suspensionDamp * player.suspensionVel;
-  player.suspensionVel += (springForce + dampForce) * dt;
+  const burnoutVib = player.isBurnout ? Math.sin(player.rearWheelSpinRad * 1.7) * 35 : 0;
+  player.suspensionVel += (springForce + dampForce + burnoutVib) * dt;
   player.suspensionOffset += player.suspensionVel * dt;
   player.suspensionOffset = Math.max(-6, Math.min(10, player.suspensionOffset));
 }

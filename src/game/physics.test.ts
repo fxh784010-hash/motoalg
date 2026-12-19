@@ -23,10 +23,14 @@ function emptyInput(overrides: Partial<InputState> = {}): InputState {
   };
 }
 
-test('motorcycle accelerates smoothly up to model maxSpeedMps and advances distance', () => {
-  const stats = computeBikeStats('driver_rr', { engine: 1, cvt: 1, tires: 1, brakes: 1 });
+test('motorcycle accelerates smoothly with progressive throttle ramp up to model maxSpeedMps', () => {
+  const stats = computeBikeStats('driver_rr', { engine: 1, cvt: 1, tires: 1, brakes: 1, oil: 1 });
   const player = createInitialPlayerRaceState();
   const initialSpeed = player.speedMps;
+
+  // Brief tap builds partial throttleRamp smoothly (not instant full blast)
+  stepPlayerRacePhysics(player, emptyInput({ accelerate: true, throttle: 1 }), stats, 1 / 60);
+  assert.ok(player.throttleRamp < 0.25);
 
   for (let i = 0; i < 180; i++) {
     stepPlayerRacePhysics(player, emptyInput({ accelerate: true }), stats, 1 / 60);
@@ -37,21 +41,48 @@ test('motorcycle accelerates smoothly up to model maxSpeedMps and advances dista
   assert.ok(player.distanceM > 50);
 });
 
-test('braking smoothly slows motorcycle and clamps at 0', () => {
-  const stats = computeBikeStats('tmax', { engine: 1, cvt: 1, tires: 1, brakes: 1 });
+test('braking slows motorcycle to full stop and stops front wheel rotation completely', () => {
+  const stats = computeBikeStats('tmax', { engine: 1, cvt: 1, tires: 1, brakes: 1, oil: 1 });
   const player = createInitialPlayerRaceState();
   player.speedMps = 40;
 
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 160; i++) {
     stepPlayerRacePhysics(player, emptyInput({ brake: true }), stats, 1 / 60);
   }
 
   assert.equal(player.speedMps, 0);
   assert.equal(player.speedKmh, 0);
+  const frozenSpin = player.wheelSpinRad;
+  stepPlayerRacePhysics(player, emptyInput(), stats, 1 / 60);
+  assert.equal(player.wheelSpinRad, frozenSpin);
+});
+
+test('stationary burnout locks front wheel and spins rear wheel while holding brake + gas', () => {
+  const stats = computeBikeStats('driver_rr', { engine: 1, cvt: 1, tires: 1, brakes: 1, oil: 1 });
+  const player = createInitialPlayerRaceState();
+  player.speedMps = 0;
+  player.speedKmh = 0;
+  const frontBefore = player.wheelSpinRad;
+  const rearBefore = player.rearWheelSpinRad;
+
+  for (let i = 0; i < 40; i++) {
+    stepPlayerRacePhysics(
+      player,
+      emptyInput({ accelerate: true, brake: true, throttle: 0.9, brakePressure: 0.9 }),
+      stats,
+      1 / 60
+    );
+  }
+
+  assert.equal(player.isBurnout, true);
+  assert.ok(player.burnoutIntensity > 0.3);
+  assert.equal(player.speedMps, 0);
+  assert.equal(player.wheelSpinRad, frontBefore);
+  assert.notEqual(player.rearWheelSpinRad, rearBefore);
 });
 
 test('virtual handlebar steering moves smoothly across all 4 highway lanes and clamps within [0, 3]', () => {
-  const stats = computeBikeStats('driver_sport', { engine: 1, cvt: 1, tires: 1, brakes: 1 });
+  const stats = computeBikeStats('driver_sport', { engine: 1, cvt: 1, tires: 1, brakes: 1, oil: 1 });
   const player = createInitialPlayerRaceState();
 
   for (let i = 0; i < 90; i++) {
@@ -68,7 +99,7 @@ test('virtual handlebar steering moves smoothly across all 4 highway lanes and c
 });
 
 test('dedicated wheelie lifts front wheel, scores wheelie points, and touches down cleanly', () => {
-  const stats = computeBikeStats('driver_rr', { engine: 1, cvt: 1, tires: 1, brakes: 1 });
+  const stats = computeBikeStats('driver_rr', { engine: 1, cvt: 1, tires: 1, brakes: 1, oil: 1 });
   const player = createInitialPlayerRaceState();
   player.speedMps = 26;
   player.speedKmh = 94;

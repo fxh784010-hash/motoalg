@@ -22,7 +22,6 @@ import {
   shouldSendMotionUpdate,
 } from './sync';
 
-const STORAGE_URL_KEY = 'FX_MOTO_ALGERIA_MP_URL';
 const STORAGE_IDENTITY_KEY = 'FX_MOTO_ALGERIA_MP_IDENTITY';
 
 export type ConnectionStatus =
@@ -40,7 +39,7 @@ export interface PlayerIdentity {
 }
 
 export interface MultiplayerClientState {
-  serverUrl: string;
+  serverConfigured: boolean;
   status: ConnectionStatus;
   errorMessage: string | null;
   reconnectAttempt: number;
@@ -56,16 +55,14 @@ type StateListener = (state: MultiplayerClientState) => void;
 type RaceStartCallback = (payload: RaceStartPayload) => void;
 type RaceResultsCallback = (payload: RaceResultsBroadcast) => void;
 
-function readInitialServerUrl(): string {
+const DEFAULT_MULTIPLAYER_SERVER_URL = 'https://motoalg.onrender.com';
+
+function readEnvServerUrl(): string {
   const envUrl =
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_MULTIPLAYER_SERVER_URL
       ? String(import.meta.env.VITE_MULTIPLAYER_SERVER_URL).trim().replace(/\/+$/, '')
       : '';
-  if (envUrl) return envUrl;
-  if (typeof window !== 'undefined' && window.localStorage) {
-    return (window.localStorage.getItem(STORAGE_URL_KEY) ?? '').trim().replace(/\/+$/, '');
-  }
-  return '';
+  return envUrl || DEFAULT_MULTIPLAYER_SERVER_URL;
 }
 
 function generatePlayerId(): string {
@@ -128,7 +125,7 @@ export function isValidServerUrl(raw: string): boolean {
 
 export class MultiplayerClient {
   private socket: Socket | null = null;
-  private serverUrl = readInitialServerUrl();
+  private readonly serverUrl = readEnvServerUrl();
   private status: ConnectionStatus = isValidServerUrl(this.serverUrl)
     ? 'disconnected'
     : 'unconfigured';
@@ -184,7 +181,7 @@ export class MultiplayerClient {
 
   public getState(): MultiplayerClientState {
     return {
-      serverUrl: this.serverUrl,
+      serverConfigured: isValidServerUrl(this.serverUrl),
       status: this.status,
       errorMessage: this.errorMessage,
       reconnectAttempt: this.reconnectAttempt,
@@ -211,31 +208,13 @@ export class MultiplayerClient {
     this.emit();
   }
 
-  public setServerUrl(url: string): void {
-    const trimmed = url.trim().replace(/\/+$/, '');
-    if (this.socket) {
-      this.disconnect();
-    }
-    this.serverUrl = trimmed;
-    if (typeof window !== 'undefined' && window.localStorage) {
-      try {
-        window.localStorage.setItem(STORAGE_URL_KEY, trimmed);
-      } catch {
-        // ignore
-      }
-    }
-    this.status = isValidServerUrl(trimmed) ? 'disconnected' : 'unconfigured';
-    this.errorMessage = null;
-    this.emit();
-  }
-
   public connect(bikeId: BikeModelId, riderStyle: RiderStyleId): void {
     this.lastSelectedBike = bikeId;
     this.lastSelectedRider = riderStyle;
 
     if (!isValidServerUrl(this.serverUrl)) {
       this.status = 'unconfigured';
-      this.errorMessage = 'Enter a valid Render / Node.js server URL (https:// or http://) first.';
+      this.errorMessage = 'Online multiplayer service is currently unavailable.';
       this.emit();
       return;
     }
@@ -255,14 +234,16 @@ export class MultiplayerClient {
     this.reconnectAttempt = 0;
     this.emit();
 
+    this.wakeServerIfSleeping();
+
     const socket = io(this.serverUrl, {
       transports: ['polling', 'websocket'],
       upgrade: true,
       reconnection: true,
-      reconnectionAttempts: 8,
-      reconnectionDelay: 1000,
+      reconnectionAttempts: 20,
+      reconnectionDelay: 1200,
       reconnectionDelayMax: 6000,
-      timeout: 25000,
+      timeout: 45000,
     });
 
     this.socket = socket;
@@ -286,31 +267,30 @@ export class MultiplayerClient {
         this.status = isValidServerUrl(this.serverUrl) ? 'disconnected' : 'unconfigured';
       } else {
         this.status = 'reconnecting';
-        this.errorMessage = `Connection lost (${reason}). Reconnecting...`;
+        this.errorMessage = 'Connection interrupted. Reconnecting...';
       }
       this.emit();
     });
 
-    socket.on('connect_error', (err) => {
+    socket.on('connect_error', () => {
       this.status = 'error';
-      this.errorMessage = `Cannot reach server at ${this.serverUrl}: ${err.message}`;
+      this.errorMessage =
+        'Online server is waking up or unreachable. Retrying automatically...';
       this.emit();
     });
 
     socket.io.on('reconnect_attempt', (attempt) => {
       this.status = 'reconnecting';
       this.reconnectAttempt = attempt;
+      if (attempt === 1 || attempt % 4 === 0) {
+        this.wakeServerIfSleeping();
+      }
       this.emit();
     });
 
     socket.io.on('reconnect', () => {
-      this.status = 'connected';
-      this.errorMessage = null;
       this.reconnectAttempt = 0;
-      if (this.room) {
-        socket.emit(MP_EVENTS.ROOM_RESYNC, {});
-      }
-      this.emit();
+      this.errorMessage = null;
     });
 
     socket.on(MP_EVENTS.SESSION_WELCOME, (payload: SessionWelcomePayload) => {
@@ -323,6 +303,12 @@ export class MultiplayerClient {
       saveIdentity(this.identity);
       if (payload.activeRoom) {
         this.applyRoomSnapshot(payload.activeRoom);
+      } else if (this.room) {
+        // Server no longer tracks our previous room (e.g. expired/restarted)
+        this.room = null;
+        this.countdown = null;
+        this.activeRaceStart = null;
+        this.interpolator.clear();
       }
       this.emit();
     });
@@ -408,6 +394,11 @@ export class MultiplayerClient {
       }
     }
     this.interpolator.removeMissing(validRemoteIds);
+  }
+
+  private wakeServerIfSleeping(): void {
+    if (typeof fetch !== 'function' || !isValidServerUrl(this.serverUrl)) return;
+    fetch(`${this.serverUrl}/health`, { method: 'GET', cache: 'no-store' }).catch(() => {});
   }
 
   public disconnect(): void {

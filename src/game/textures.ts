@@ -20,6 +20,7 @@ export function generateAllGameTextures(scene: Phaser.Scene): void {
   generateSkyAndLightTextures(scene);
   generateAlgerianZoneTextures(scene);
   generateHighwayTextures(scene);
+  generateHomeGarageAndFxTextures(scene);
 }
 
 function generateSkyAndLightTextures(scene: Phaser.Scene): void {
@@ -643,5 +644,216 @@ function generateHighwayTextures(scene: Phaser.Scene): void {
         ctx.fillRect(x + 122, dy + 1, 6, 3);
       }
     }
+  });
+}
+
+function generateHomeGarageAndFxTextures(scene: Phaser.Scene): void {
+  // 1. Indoors Olive Garage + Night Skyline Doorway (matches Reference Home Showcase)
+  makeCanvas(scene, 'home_garage_room', 1280, 720, (ctx) => {
+    // Night sky visible outside doorway on the right (x = 965..1280)
+    const nightSky = ctx.createLinearGradient(0, 0, 0, 520);
+    nightSky.addColorStop(0, '#071535');
+    nightSky.addColorStop(0.55, '#0F275C');
+    nightSky.addColorStop(1, '#1A3B7A');
+    ctx.fillStyle = nightSky;
+    ctx.fillRect(960, 0, 320, 520);
+
+    // Night stars
+    for (let i = 0; i < 28; i++) {
+      const sx = 985 + ((i * 83) % 280);
+      const sy = 16 + ((i * 47) % 165);
+      ctx.fillStyle = `rgba(226, 239, 255, ${0.4 + (i % 4) * 0.15})`;
+      ctx.fillRect(sx, sy, 2, 2);
+    }
+
+    // Distant night apartment blocks
+    const bgBuildings = [
+      { x: 970, w: 72, h: 255 },
+      { x: 1052, w: 86, h: 295 },
+      { x: 1148, w: 68, h: 240 },
+      { x: 1222, w: 58, h: 278 },
+    ];
+    for (const b of bgBuildings) {
+      const y = 445 - b.h;
+      ctx.fillStyle = '#0C1E44';
+      ctx.fillRect(b.x, y, b.w, b.h);
+      for (let wy = y + 18; wy < 380; wy += 22) {
+        for (let wx = b.x + 10; wx < b.x + b.w - 14; wx += 18) {
+          if ((wx + wy) % 3 !== 0) {
+            ctx.fillStyle = 'rgba(245, 158, 11, 0.58)';
+            ctx.fillRect(wx, wy, 8, 11);
+          }
+        }
+      }
+    }
+
+    // Foreground dark-blue city building across the street
+    ctx.fillStyle = '#183467';
+    ctx.fillRect(985, 258, 265, 222);
+    ctx.fillStyle = '#10254B';
+    ctx.fillRect(1235, 224, 45, 256);
+    ctx.strokeStyle = '#09152E';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(985, 258, 265, 222);
+
+    // Warm lit apartment windows on foreground building
+    for (let wy = 280; wy < 445; wy += 40) {
+      for (let wx = 1005; wx < 1230; wx += 48) {
+        const lit = (wx + wy) % 5 !== 0;
+        ctx.fillStyle = lit ? '#FBBF24' : '#0B1835';
+        ctx.fillRect(wx, wy, 24, 24);
+        ctx.strokeStyle = '#0F2248';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(wx, wy, 24, 24);
+      }
+    }
+
+    // Outside night sidewalk & asphalt street
+    ctx.fillStyle = '#2A3342';
+    ctx.fillRect(965, 476, 315, 28);
+    ctx.fillStyle = '#1D2430';
+    ctx.fillRect(965, 504, 315, 76);
+
+    // Olive-green plaster interior garage wall (x = 0..975, y = 0..495)
+    const wallGrad = ctx.createLinearGradient(0, 0, 975, 495);
+    wallGrad.addColorStop(0, '#626646');
+    wallGrad.addColorStop(0.5, '#6F7451');
+    wallGrad.addColorStop(1, '#585D41');
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(0, 0, 975, 495);
+
+    // Exposed weathered sandy brick patch near bottom-right corner of plaster wall
+    ctx.fillStyle = '#C7BB9C';
+    ctx.beginPath();
+    ctx.moveTo(575, 495);
+    ctx.lineTo(598, 442);
+    ctx.lineTo(665, 428);
+    ctx.lineTo(745, 340);
+    ctx.lineTo(845, 324);
+    ctx.lineTo(902, 238);
+    ctx.lineTo(955, 222);
+    ctx.lineTo(955, 495);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle brick courses inside the exposed plaster patch
+    ctx.strokeStyle = 'rgba(110, 96, 72, 0.42)';
+    ctx.lineWidth = 1.5;
+    for (let by = 240; by < 495; by += 24) {
+      ctx.beginPath();
+      ctx.moveTo(580, by);
+      ctx.lineTo(955, by);
+      ctx.stroke();
+      const offset = ((by / 24) % 2) * 24;
+      for (let bx = 590 + offset; bx < 955; bx += 48) {
+        if (bx > 720 || by > 425) {
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx, by + 24);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Peeling plaster border & subtle dark wall cracks
+    ctx.strokeStyle = '#2A2D20';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(575, 495);
+    ctx.lineTo(598, 442);
+    ctx.lineTo(665, 428);
+    ctx.lineTo(745, 340);
+    ctx.lineTo(845, 324);
+    ctx.lineTo(902, 238);
+    ctx.lineTo(955, 222);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(32, 36, 24, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(862, 168);
+    ctx.lineTo(900, 202);
+    ctx.lineTo(886, 238);
+    ctx.stroke();
+
+    // Brick doorway pilaster framing the open night doorway
+    ctx.fillStyle = '#9D7B5A';
+    ctx.fillRect(942, 0, 44, 495);
+    ctx.strokeStyle = '#2B2219';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(942, 0, 44, 495);
+    for (let by = 0; by < 495; by += 26) {
+      ctx.fillStyle = (by / 26) % 2 === 0 ? '#A88665' : '#8F6F51';
+      ctx.fillRect(944, by + 2, 40, 22);
+    }
+
+    // Garage concrete floor (y = 495..720) with smooth depth gradient & doorway apron
+    const floorGrad = ctx.createLinearGradient(0, 495, 0, 720);
+    floorGrad.addColorStop(0, '#4E555E');
+    floorGrad.addColorStop(0.42, '#3B4148');
+    floorGrad.addColorStop(1, '#262B31');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(0, 495, 1280, 225);
+
+    // Baseboard shadow & subtle floor light pool
+    ctx.fillStyle = 'rgba(12, 16, 20, 0.55)';
+    ctx.fillRect(0, 492, 986, 8);
+    const floorGlow = ctx.createRadialGradient(540, 560, 40, 540, 560, 460);
+    floorGlow.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
+    floorGlow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = floorGlow;
+    ctx.fillRect(60, 495, 960, 220);
+  });
+
+  // 2. Smooth Tire Burnout Smoke Puff (72x72 radial cloud)
+  makeCanvas(scene, 'tire_smoke_puff', 72, 72, (ctx) => {
+    const g = ctx.createRadialGradient(36, 36, 4, 36, 36, 34);
+    g.addColorStop(0, 'rgba(241, 245, 249, 0.85)');
+    g.addColorStop(0.45, 'rgba(203, 213, 225, 0.45)');
+    g.addColorStop(0.8, 'rgba(148, 163, 184, 0.14)');
+    g.addColorStop(1, 'rgba(148, 163, 184, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(36, 36, 34, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // 3. Detailed Non-Rotating Brake Caliper & Rotor Hub Accent (36x36)
+  makeCanvas(scene, 'wheel_caliper', 36, 36, (ctx) => {
+    // Subtle metallic brake disc rotor sheen ring
+    ctx.strokeStyle = 'rgba(203, 213, 225, 0.45)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(18, 18, 13, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Brake caliper body mounted upper-rear of hub (does NOT rotate with tire)
+    ctx.fillStyle = '#1E293B';
+    ctx.strokeStyle = '#94A3B8';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(4, 6, 10, 14, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Red performance pad piston accent
+    ctx.fillStyle = '#DC2626';
+    ctx.fillRect(6, 9, 4, 8);
+
+    // Center axle nut
+    ctx.fillStyle = '#CBD5E1';
+    ctx.beginPath();
+    ctx.arc(18, 18, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // 4. Asphalt Rubber Skid Mark Streak (48x10)
+  makeCanvas(scene, 'burnout_skid', 48, 10, (ctx) => {
+    const g = ctx.createLinearGradient(0, 0, 48, 0);
+    g.addColorStop(0, 'rgba(10, 12, 16, 0.72)');
+    g.addColorStop(0.7, 'rgba(15, 18, 22, 0.45)');
+    g.addColorStop(1, 'rgba(15, 18, 22, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 2, 48, 6);
   });
 }

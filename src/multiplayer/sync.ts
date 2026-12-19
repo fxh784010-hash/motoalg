@@ -3,6 +3,7 @@ import {
   type CompactClientMotionState,
   type CompactServerRacerState,
   MOTION_FLAG_BRAKING,
+  MOTION_FLAG_BURNOUT,
   MOTION_FLAG_FINISHED,
   MOTION_FLAG_WHEELIE,
   MP_INTERPOLATION_DELAY_MS,
@@ -33,6 +34,7 @@ export function packMotionState(
   if (player.isWheelie) flags |= MOTION_FLAG_WHEELIE;
   if (player.isBraking) flags |= MOTION_FLAG_BRAKING;
   if (player.distanceM >= MP_RACE_LENGTH_M) flags |= MOTION_FLAG_FINISHED;
+  if (player.isBurnout) flags |= MOTION_FLAG_BURNOUT;
 
   return {
     d: q2(Math.max(0, player.distanceM)),
@@ -77,8 +79,10 @@ export interface DecodedRemoteRacer {
   brakePressure: number;
   isWheelie: boolean;
   isBraking: boolean;
+  isBurnout: boolean;
   finished: boolean;
   wheelSpinRad: number;
+  rearWheelSpinRad: number;
 }
 
 interface SnapshotSample {
@@ -93,6 +97,7 @@ interface RemoteTrack {
   riderStyle: RiderStyleId;
   samples: SnapshotSample[];
   wheelSpinRad: number;
+  rearWheelSpinRad: number;
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -138,6 +143,7 @@ export class RemoteSyncInterpolator {
         riderStyle,
         samples: [],
         wheelSpinRad: 0,
+        rearWheelSpinRad: 0,
       });
     }
   }
@@ -152,6 +158,7 @@ export class RemoteSyncInterpolator {
         riderStyle: 'track_blue',
         samples: [],
         wheelSpinRad: 0,
+        rearWheelSpinRad: 0,
       };
       this.tracks.set(state.id, track);
     }
@@ -179,7 +186,7 @@ export class RemoteSyncInterpolator {
       if (track.samples.length === 0) continue;
 
       const samples = track.samples;
-      let decoded: Omit<DecodedRemoteRacer, 'wheelSpinRad'>;
+      let decoded: Omit<DecodedRemoteRacer, 'wheelSpinRad' | 'rearWheelSpinRad'>;
 
       if (renderTimeMs <= samples[0].serverTimeMs || samples.length === 1) {
         const only = samples[samples.length - 1];
@@ -206,6 +213,7 @@ export class RemoteSyncInterpolator {
           brakePressure: s.b,
           isWheelie: Boolean(s.f & MOTION_FLAG_WHEELIE),
           isBraking: Boolean(s.f & MOTION_FLAG_BRAKING),
+          isBurnout: Boolean(s.f & MOTION_FLAG_BURNOUT),
           finished: Boolean(s.f & MOTION_FLAG_FINISHED),
         };
       } else {
@@ -234,6 +242,7 @@ export class RemoteSyncInterpolator {
             brakePressure: s.b,
             isWheelie: Boolean(s.f & MOTION_FLAG_WHEELIE),
             isBraking: Boolean(s.f & MOTION_FLAG_BRAKING),
+            isBurnout: Boolean(s.f & MOTION_FLAG_BURNOUT),
             finished: Boolean(s.f & MOTION_FLAG_FINISHED),
           };
         } else {
@@ -266,17 +275,28 @@ export class RemoteSyncInterpolator {
             brakePressure: lerp(a.state.b, b.state.b, alpha),
             isWheelie: Boolean(flags & MOTION_FLAG_WHEELIE),
             isBraking: Boolean(flags & MOTION_FLAG_BRAKING),
+            isBurnout: Boolean(flags & MOTION_FLAG_BURNOUT),
             finished: Boolean(flags & MOTION_FLAG_FINISHED),
           };
         }
       }
 
-      track.wheelSpinRad =
-        (track.wheelSpinRad + (decoded.speedMps / 0.25) * Math.max(0, dtSec)) % (Math.PI * 2);
+      const safeDt = Math.max(0, dtSec);
+      const groundSpin = (decoded.speedMps / 0.25) * safeDt;
+      if (decoded.speedMps > 0.02) {
+        track.wheelSpinRad = (track.wheelSpinRad + groundSpin) % (Math.PI * 2);
+      }
+      if (decoded.isBurnout) {
+        track.rearWheelSpinRad =
+          (track.rearWheelSpinRad + (24 + decoded.throttle * 40) * safeDt) % (Math.PI * 2);
+      } else if (decoded.speedMps > 0.02) {
+        track.rearWheelSpinRad = (track.rearWheelSpinRad + groundSpin) % (Math.PI * 2);
+      }
 
       result.push({
         ...decoded,
         wheelSpinRad: track.wheelSpinRad,
+        rearWheelSpinRad: track.rearWheelSpinRad,
       });
     }
 

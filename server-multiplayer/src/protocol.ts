@@ -31,6 +31,7 @@ export type RoomPhase = 'lobby' | 'countdown' | 'racing' | 'finished';
 export const MOTION_FLAG_WHEELIE = 1 << 0;
 export const MOTION_FLAG_BRAKING = 1 << 1;
 export const MOTION_FLAG_FINISHED = 1 << 2;
+export const MOTION_FLAG_BURNOUT = 1 << 3;
 
 export interface CompactClientMotionState {
   d: number;

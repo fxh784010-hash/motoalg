@@ -16,6 +16,8 @@ export interface EngineTelemetryUpdate {
   throttle: number;
   brakePressure: number;
   isWheelie: boolean;
+  isBurnout?: boolean;
+  burnoutIntensity?: number;
   justTouchedDownStrength?: number;
   active: boolean;
 }
@@ -50,6 +52,12 @@ interface EngineSessionNodes {
   lowShelf: BiquadFilterNode;
   presence: BiquadFilterNode;
   dynamicLpf: BiquadFilterNode;
+  idleCadenceGain: GainNode;
+  idleLfoOsc: OscillatorNode;
+  idleLfoGain: GainNode;
+  tireNoiseSource: AudioBufferSourceNode;
+  tireFilter: BiquadFilterNode;
+  tireGain: GainNode;
   fallbackOsc: OscillatorNode;
   fallbackSub: OscillatorNode;
   fallbackGain: GainNode;
@@ -98,6 +106,7 @@ class MotoAudioEngine {
   private decodedBuffers = new Map<string, AudioBuffer>();
   private loopSliceCache = new Map<string, AudioBuffer>();
   private oneShotSliceCache = new Map<string, AudioBuffer>();
+  private tireNoiseBuffer: AudioBuffer | null = null;
   private failedUrls = new Set<string>();
   private decodeInFlight = false;
 
@@ -401,7 +410,7 @@ class MotoAudioEngine {
       gain.gain.setValueAtTime(k === 'idleLoop' ? slot.baseGain * 0.85 : 0.0001, now);
 
       src.connect(gain);
-      gain.connect(session.hpf);
+      gain.connect(k === 'idleLoop' ? session.idleCadenceGain : session.hpf);
       src.start(now);
 
       session.layers[k] = {
@@ -415,6 +424,23 @@ class MotoAudioEngine {
     session.buffersAttached = true;
     // Fade out minimal fallback oscillator once real decoded WAV loops are running
     session.fallbackGain.gain.setTargetAtTime(0.0001, now, 0.08);
+  }
+
+  private getTireNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.tireNoiseBuffer && this.tireNoiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.tireNoiseBuffer;
+    }
+    const len = Math.floor(ctx.sampleRate * 1.2);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      last = last * 0.62 + white * 0.38;
+      data[i] = last;
+    }
+    this.tireNoiseBuffer = buf;
+    return buf;
   }
 
   public startEngine(bikeId: BikeModelId = this.currentBikeId): void {
@@ -469,19 +495,49 @@ class MotoAudioEngine {
       // Smooth startup fade-in into idle
       sessionGain.gain.setTargetAtTime(0.95, now + 0.1, 0.16);
 
+      // Natural "tak tak tak" idle cadence LFO gain stage (fades out cleanly as RPM climbs)
+      const idleCadenceGain = this.ctx.createGain();
+      idleCadenceGain.gain.setValueAtTime(1.0, now);
+      const idleLfoOsc = this.ctx.createOscillator();
+      const idleLfoGain = this.ctx.createGain();
+      idleLfoOsc.type = 'sine';
+      idleLfoOsc.frequency.setValueAtTime(profile.idleCadenceHz, now);
+      idleLfoGain.gain.setValueAtTime(profile.idlePulseDepth, now);
+      idleLfoOsc.connect(idleLfoGain);
+      idleLfoGain.connect(idleCadenceGain.gain);
+      idleCadenceGain.connect(hpf);
+      idleLfoOsc.start(now);
+
+      // Pooled continuous tire friction / burnout screech channel on sfxBus
+      const tireNoiseSource = this.ctx.createBufferSource();
+      tireNoiseSource.buffer = this.getTireNoiseBuffer(this.ctx);
+      tireNoiseSource.loop = true;
+      const tireFilter = this.ctx.createBiquadFilter();
+      tireFilter.type = 'bandpass';
+      tireFilter.frequency.setValueAtTime(1150, now);
+      tireFilter.Q.setValueAtTime(2.6, now);
+      const tireGain = this.ctx.createGain();
+      tireGain.gain.setValueAtTime(0.0001, now);
+      tireNoiseSource.connect(tireFilter);
+      tireFilter.connect(tireGain);
+      if (this.sfxBus) tireGain.connect(this.sfxBus);
+      tireNoiseSource.start(now);
+
       // Gentle standby oscillator active ONLY while WAV buffers finish initial decode
       const fallbackOsc = this.ctx.createOscillator();
       const fallbackSub = this.ctx.createOscillator();
       const fallbackGain = this.ctx.createGain();
       fallbackOsc.type = profile.id === 'peugeot_103' ? 'sawtooth' : 'triangle';
-      fallbackOsc.frequency.setValueAtTime(profile.id === 'tmax' ? 48 : profile.id === 'driver_rr' ? 66 : 92, now);
+      const fallbackFreq =
+        profile.id === 'tmax' ? 48 : profile.id === 'driver_rr' ? 66 : profile.id === 'vms' ? 58 : 92;
+      fallbackOsc.frequency.setValueAtTime(fallbackFreq, now);
       fallbackSub.type = 'sine';
-      fallbackSub.frequency.setValueAtTime(profile.id === 'tmax' ? 24 : 33, now);
+      fallbackSub.frequency.setValueAtTime(fallbackFreq * 0.5, now);
       fallbackGain.gain.setValueAtTime(0.045, now);
 
       fallbackOsc.connect(fallbackGain);
       fallbackSub.connect(fallbackGain);
-      fallbackGain.connect(hpf);
+      fallbackGain.connect(idleCadenceGain);
       fallbackOsc.start(now);
       fallbackSub.start(now);
 
@@ -500,6 +556,12 @@ class MotoAudioEngine {
         lowShelf,
         presence,
         dynamicLpf,
+        idleCadenceGain,
+        idleLfoOsc,
+        idleLfoGain,
+        tireNoiseSource,
+        tireFilter,
+        tireGain,
         fallbackOsc,
         fallbackSub,
         fallbackGain,
@@ -524,12 +586,25 @@ class MotoAudioEngine {
     const now = this.ctx.currentTime;
     if (!input.active || this.enginePaused || this.muted) {
       s.sessionGain.gain.setTargetAtTime(0.0001, now, 0.06);
+      s.tireGain.gain.setTargetAtTime(0.0001, now, 0.05);
       return;
     }
 
     s.sessionGain.gain.setTargetAtTime(0.95, now, 0.08);
     const mix = computeEngineMix(s.profile, input);
     this.currentRpm = mix.rpmNormalized;
+
+    // Modulate idle "tak tak tak" cadence depth (prominent at idle, smooths out as RPM climbs)
+    s.idleLfoGain.gain.setTargetAtTime(mix.idlePulseDepth, now, 0.06);
+
+    // Modulate continuous tire brake friction or stationary burnout screech
+    const tireTargetGain = Math.max(mix.brakeSquealGain * 0.18, mix.burnoutScreechGain * 0.24);
+    const tireTargetFreq = input.isBurnout
+      ? 1420 + (input.burnoutIntensity ?? 0.5) * 620
+      : 920 + mix.rpmNormalized * 380;
+    s.tireFilter.frequency.setTargetAtTime(tireTargetFreq, now, 0.05);
+    s.tireFilter.Q.setTargetAtTime(input.isBurnout ? 3.8 : 2.1, now, 0.06);
+    s.tireGain.gain.setTargetAtTime(Math.max(0.0001, tireTargetGain), now, 0.05);
 
     // Update decoded WAV loop crossfades and continuous RPM pitch without restarting nodes
     if (s.buffersAttached) {
@@ -567,7 +642,14 @@ class MotoAudioEngine {
         );
       }
     } else {
-      const baseHz = s.profile.id === 'tmax' ? 46 : s.profile.id === 'driver_rr' ? 64 : 88;
+      const baseHz =
+        s.profile.id === 'tmax'
+          ? 46
+          : s.profile.id === 'driver_rr'
+            ? 64
+            : s.profile.id === 'vms'
+              ? 56
+              : 88;
       const hz = baseHz * (0.9 + mix.rpmNormalized * 1.4);
       s.fallbackOsc.frequency.setTargetAtTime(hz, now, 0.06);
       s.fallbackSub.frequency.setTargetAtTime(hz * 0.5, now, 0.06);
@@ -578,7 +660,8 @@ class MotoAudioEngine {
     // Exhaust pop detection (throttle lift-off, heavy brake entry, touchdown, or decel overrun band)
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const throttleChopped = this.prevThrottle > 0.45 && input.throttle < 0.12 && mix.rpmNormalized > 0.4;
-    const brakeEntered = !this.prevBraking && input.brakePressure > 0.35 && mix.rpmNormalized > 0.48;
+    const brakeEntered =
+      !input.isBurnout && !this.prevBraking && input.brakePressure > 0.35 && mix.rpmNormalized > 0.48;
     const touchedDown = (input.justTouchedDownStrength ?? 0) > 0.25 && mix.rpmNormalized > 0.35;
     const decelBand = input.throttle < 0.1 && mix.rpmNormalized > 0.32 ? Math.floor(mix.rpmNormalized * 4) : 0;
     const overrunStep = decelBand > 0 && this.prevRpmBand > decelBand;
@@ -700,6 +783,7 @@ class MotoAudioEngine {
       const now = this.ctx.currentTime;
       try {
         s.sessionGain.gain.setTargetAtTime(0.0001, now, 0.06);
+        s.tireGain.gain.setTargetAtTime(0.0001, now, 0.05);
         if (playShutdownSound) {
           this.playSlotOneShot(
             s.profile.slots.shutdown,
@@ -716,12 +800,15 @@ class MotoAudioEngine {
 
       setTimeout(() => {
         try {
+          s.idleLfoOsc.stop();
+          s.tireNoiseSource.stop();
           s.fallbackOsc.stop();
           s.fallbackSub.stop();
           for (const layer of Object.values(s.layers)) {
             layer?.source.stop();
           }
           s.sessionGain.disconnect();
+          s.tireGain.disconnect();
         } catch {
           // already stopped
         }
@@ -905,6 +992,7 @@ class MotoAudioEngine {
       throttle: number;
       brakePressure: number;
       isWheelie: boolean;
+      isBurnout?: boolean;
     }[],
     playerDistanceM: number,
     active: boolean
@@ -970,9 +1058,12 @@ class MotoAudioEngine {
         throttle: item.r.throttle,
         brakePressure: item.r.brakePressure,
         isWheelie: item.r.isWheelie,
+        isBurnout: item.r.isBurnout,
+        burnoutIntensity: item.r.isBurnout ? Math.max(0.5, item.r.throttle) : 0,
       });
 
-      const baseHz = profileId === 'tmax' ? 46 : profileId === 'driver_rr' ? 68 : 96;
+      const baseHz =
+        profileId === 'tmax' ? 46 : profileId === 'driver_rr' ? 68 : profileId === 'vms' ? 58 : 96;
       const prox = Math.max(0, 1 - item.dist / 110);
       const vol = 0.055 * prox * prox * (0.55 + mix.rpmNormalized * 0.45);
 

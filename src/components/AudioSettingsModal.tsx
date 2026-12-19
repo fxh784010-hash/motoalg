@@ -77,7 +77,7 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
                 MOTORCYCLE AUDIO
               </h2>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                3 Independent Engine Profiles · {wavCount}/3 WAV SFX Loaded
+                4 Independent Engine Profiles · {wavCount}/3 WAV SFX Loaded
               </p>
             </div>
           </div>
@@ -165,7 +165,7 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {AUDIO_PROFILE_LIST.map((profile) => {
               const isSelectedOverride = settings.profileOverride === profile.id;
               const isInspected = inspectProfile === profile.id;

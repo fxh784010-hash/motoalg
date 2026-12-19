@@ -10,6 +10,7 @@ import { audioEngine } from './game/audio';
 import { FxMotoPhaserController } from './game/PhaserGame';
 import { RACE_LENGTH_M } from './game/physics';
 import {
+  BIKE_MODELS,
   getBikeSpec,
   getUpgradeCost,
   loadSaveData,
@@ -55,6 +56,7 @@ export default function App() {
   const [audioModalOpen, setAudioModalOpen] = useState(false);
   const [mpModalOpen, setMpModalOpen] = useState(false);
   const [isMultiplayerRace, setIsMultiplayerRace] = useState(false);
+  const [headlightOn, setHeadlightOn] = useState(true);
   const [mpConnStatus, setMpConnStatus] = useState<ConnectionStatus>(
     () => multiplayerClient.getState().status
   );
@@ -126,10 +128,14 @@ export default function App() {
       onLoadProgress: (p) => setLoadProgress(p),
       onReady: () => {
         const s = saveRef.current;
+        if (multiplayerClient.getState().serverConfigured) {
+          multiplayerClient.connect(s.selectedBike, s.selectedRider);
+        }
         if (autostart) {
           setScreen('playing');
           ctrl.startRace(s.selectedBike, s.selectedRider, s.upgrades[s.selectedBike]);
         } else {
+          setViewingBike(s.selectedBike);
           ctrl.enterShowcase(s.selectedBike, s.selectedRider);
           setScreen('title');
         }
@@ -351,8 +357,40 @@ export default function App() {
       setIsMultiplayerRace(false);
     }
     const s = saveRef.current;
+    setViewingBike(s.selectedBike);
     controllerRef.current?.enterShowcase(s.selectedBike, s.selectedRider);
     setScreen('title');
+  }, []);
+
+  const handleBrowseShowcaseBike = useCallback(
+    (dir: -1 | 1) => {
+      audioEngine.playClick();
+      const idx = BIKE_MODELS.findIndex((b) => b.id === viewingBike);
+      const nextIdx = (idx + dir + BIKE_MODELS.length) % BIKE_MODELS.length;
+      const nextModel = BIKE_MODELS[nextIdx];
+      setViewingBike(nextModel.id);
+
+      setSaveData((prev) => {
+        if (prev.unlockedBikes.includes(nextModel.id)) {
+          const updated = { ...prev, selectedBike: nextModel.id };
+          persistSaveData(updated);
+          controllerRef.current?.enterShowcase(nextModel.id, updated.selectedRider);
+          return updated;
+        }
+        controllerRef.current?.enterShowcase(nextModel.id, prev.selectedRider);
+        return prev;
+      });
+    },
+    [viewingBike]
+  );
+
+  const handleToggleHeadlight = useCallback(() => {
+    audioEngine.playClick();
+    setHeadlightOn((prev) => {
+      const next = !prev;
+      controllerRef.current?.setShowcaseHeadlight(next);
+      return next;
+    });
   }, []);
 
   const handleOpenGarage = useCallback(() => {
@@ -378,8 +416,10 @@ export default function App() {
       style={{
         background:
           screen === 'garage'
-            ? 'linear-gradient(to bottom, #090C11 0%, #090C11 65%, #161B23 65%, #161B23 100%)'
-            : 'linear-gradient(to bottom, #1349B2 0%, #1349B2 58%, #232830 58%, #232830 100%)',
+            ? 'linear-gradient(to bottom, #090C11 0%, #090C11 66%, #161B23 66%, #161B23 100%)'
+            : screen === 'playing' || screen === 'paused' || screen === 'victory'
+              ? 'linear-gradient(to bottom, #1349B2 0%, #1349B2 58%, #232830 58%, #232830 100%)'
+              : 'linear-gradient(to bottom, transparent 0%, transparent 68%, #282C34 68%, #282C34 100%), linear-gradient(to right, #5D633B 0%, #5D633B 74%, #0B193D 74%, #0B193D 100%)',
       }}
     >
       <div
@@ -399,13 +439,22 @@ export default function App() {
       {screen === 'title' && (
         <TitleOverlay
           dinars={saveData.dinars}
+          wins={saveData.wins}
           bestTimeSec={saveData.bestTimeSec}
+          selectedBike={viewingBike}
+          unlockedCount={saveData.unlockedBikes.length}
+          totalBikes={BIKE_MODELS.length}
+          isSelectedBikeUnlocked={saveData.unlockedBikes.includes(viewingBike)}
           muted={saveData.muted}
+          headlightOn={headlightOn}
+          mpConnStatus={mpConnStatus}
           onPlay={startRace}
+          onBrowseShowcaseBike={handleBrowseShowcaseBike}
           onOpenGarage={handleOpenGarage}
           onOpenMultiplayer={handleOpenMultiplayer}
           onOpenAudio={handleOpenAudio}
           onToggleMute={handleToggleMute}
+          onToggleHeadlight={handleToggleHeadlight}
           onToggleFullscreen={handleToggleFullscreen}
         />
       )}
@@ -414,11 +463,13 @@ export default function App() {
         <GarageOverlay
           saveData={saveData}
           viewingBike={viewingBike}
+          mpConnStatus={mpConnStatus}
           onBrowseBike={handleBrowseBike}
           onUnlockOrSelectBike={handleUnlockOrSelectBike}
           onSelectRider={handleSelectRider}
           onBuyUpgrade={handleBuyUpgrade}
           onOpenAudio={handleOpenAudio}
+          onOpenMultiplayer={handleOpenMultiplayer}
           onBack={handleReturnToTitle}
           onStartRace={startRace}
         />
@@ -428,6 +479,7 @@ export default function App() {
         <RaceHud
           hud={hud}
           muted={saveData.muted}
+          mpConnStatus={mpConnStatus}
           onPause={() => {
             controllerRef.current?.setPaused(true);
             setScreen('paused');

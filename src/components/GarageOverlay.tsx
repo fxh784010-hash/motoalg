@@ -1,5 +1,16 @@
 import React from 'react';
-import { ArrowLeft, ChevronLeft, ChevronRight, Lock, SlidersHorizontal } from 'lucide-react';
+import {
+  ArrowLeft,
+  ChevronsLeft,
+  ChevronsRight,
+  Cog,
+  Disc,
+  Droplet,
+  Gauge,
+  Lock,
+  SlidersHorizontal,
+  Sparkles,
+} from 'lucide-react';
 import { computeBikeStats } from '../game/physics';
 import {
   BIKE_MODELS,
@@ -14,27 +25,41 @@ import type {
   RiderStyleId,
   UpgradeLevels,
 } from '../game/types';
+import type { ConnectionStatus } from '../multiplayer/client';
+import { ServerStatusDot } from './ServerStatusDot';
 
 interface GarageOverlayProps {
   saveData: GarageSaveData;
   viewingBike: BikeModelId;
+  mpConnStatus: ConnectionStatus;
   onBrowseBike: (id: BikeModelId) => void;
   onUnlockOrSelectBike: (id: BikeModelId) => void;
   onSelectRider: (style: RiderStyleId) => void;
   onBuyUpgrade: (bikeId: BikeModelId, key: keyof UpgradeLevels) => void;
   onOpenAudio: () => void;
+  onOpenMultiplayer: () => void;
   onBack: () => void;
   onStartRace: () => void;
 }
 
+const UPGRADE_ICONS: Record<keyof UpgradeLevels, React.ReactNode> = {
+  brakes: <Disc className="w-4 h-4 text-cyan-300" />,
+  tires: <Sparkles className="w-4 h-4 text-cyan-300" />,
+  cvt: <Cog className="w-4 h-4 text-cyan-300" />,
+  oil: <Droplet className="w-4 h-4 text-cyan-300" />,
+  engine: <Gauge className="w-4 h-4 text-cyan-300" />,
+};
+
 export const GarageOverlay: React.FC<GarageOverlayProps> = ({
   saveData,
   viewingBike,
+  mpConnStatus,
   onBrowseBike,
   onUnlockOrSelectBike,
   onSelectRider,
   onBuyUpgrade,
   onOpenAudio,
+  onOpenMultiplayer,
   onBack,
   onStartRace,
 }) => {
@@ -53,121 +78,144 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
   const balancePct = Math.min(100, spec.baseBalance + (upgrades.tires - 1) * 2);
   const wheeliePct = Math.min(100, spec.baseWheelieEase + (upgrades.cvt - 1) * 2);
 
-  return (
-    <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between p-4 sm:p-6">
-      {/* Top Bar */}
-      <div className="pointer-events-auto flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onBack}
-            className="h-11 px-4 rounded-lg bg-[#111824]/90 hover:bg-[#192334] border border-slate-600 text-white font-medium flex items-center gap-2 transition cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back</span>
-          </button>
+  // Order tiles: Brakes, Tires, CVT, Oil, Engine (matches Reference Garage 5 turquoise tiles)
+  const orderedUpgradeKeys: (keyof UpgradeLevels)[] = ['brakes', 'tires', 'cvt', 'oil', 'engine'];
+  const orderedUpgrades = orderedUpgradeKeys
+    .map((key) => UPGRADE_SPECS.find((u) => u.key === key))
+    .filter((u): u is NonNullable<typeof u> => Boolean(u));
 
-          <div className="px-4 py-2 rounded-lg bg-[#111824]/90 border border-amber-500/50 text-amber-400 font-mono-num font-bold text-base">
-            {saveData.dinars.toLocaleString()} DA
+  const currentRiderIdx = RIDER_STYLES.findIndex((r) => r.id === saveData.selectedRider);
+  const activeRider = RIDER_STYLES[Math.max(0, currentRiderIdx)];
+
+  return (
+    <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between p-2 sm:p-2.5 lg:p-5">
+      {/* Top Bar: Gold Coin DA + Back & Live Status */}
+      <div className="flex items-start justify-between gap-2 lg:gap-3">
+        <div className="pointer-events-auto flex flex-col gap-1">
+          <div className="flex items-center gap-2 bg-[#0D121B]/90 border border-amber-500/45 rounded-full px-3 py-1 lg:px-3.5 lg:py-1.5 shadow-lg">
+            <span
+              aria-hidden="true"
+              className="w-4 h-4 lg:w-5 lg:h-5 rounded-full bg-gradient-to-br from-amber-300 via-amber-400 to-amber-600 border border-amber-200 shadow-inner shrink-0"
+            />
+            <span className="font-mono-num font-extrabold text-xs lg:text-base text-white">
+              {saveData.dinars.toLocaleString()} <span className="text-amber-300 text-[10px] lg:text-xs">DA</span>
+            </span>
+          </div>
+
+          <div className="hidden lg:flex items-center gap-2.5 bg-[#0D131D]/88 border border-slate-700/75 rounded-lg px-3 py-1.5 text-[11px] text-slate-300">
+            <span className="px-2 py-0.5 rounded bg-orange-600/90 text-white font-bold">
+              {saveData.wins} WINS
+            </span>
+            <span className="font-mono-num">
+              {saveData.bestTimeSec !== null
+                ? `BEST ${saveData.bestTimeSec.toFixed(1)}s`
+                : 'ALGIERS SHOWROOM'}
+            </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="pointer-events-auto flex items-center gap-1.5 lg:gap-2">
+          <ServerStatusDot status={mpConnStatus} onClick={onOpenMultiplayer} />
+
           <button
             type="button"
             onClick={onOpenAudio}
             aria-label="Audio settings"
-            className="h-11 px-3.5 rounded-lg bg-[#111824]/90 hover:bg-[#192334] border border-slate-600 text-white font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer"
+            className="h-8 lg:h-9 px-2.5 lg:px-3 rounded-full bg-[#111824]/92 hover:bg-[#192334] border border-slate-600 text-white font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer"
           >
-            <SlidersHorizontal className="w-4 h-4 text-emerald-400" />
+            <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400" />
             <span className="hidden sm:inline">AUDIO</span>
           </button>
 
           <button
             type="button"
-            data-start="true"
-            onClick={onStartRace}
-            className="h-11 px-6 rounded-lg bg-[#007A3D] hover:bg-[#008F48] border border-white/75 text-white font-display font-extrabold italic text-xl tracking-wider transition cursor-pointer whitespace-nowrap"
+            onClick={onBack}
+            className="h-8 lg:h-9 px-3 lg:px-3.5 rounded-full bg-[#111824]/92 hover:bg-[#192334] border border-slate-600 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
           >
-            RACE NOW
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
           </button>
         </div>
       </div>
 
-      {/* Middle Row: Left Telemetry Stat Bars & Right Rider Outfit Selector */}
-      <div className="flex items-center justify-between gap-4 my-auto pointer-events-none">
-        {/* Left Telemetry Panel (matches Reference Image 3!) */}
-        <div className="pointer-events-auto w-56 sm:w-64 bg-[#0D131D]/90 border border-slate-700/80 rounded-xl p-4 space-y-3 shadow-2xl">
+      {/* Middle Row: Left 3 Red Stat Bars & Right Rider Outfit Customization */}
+      <div className="flex items-center justify-between gap-2 lg:gap-3 my-auto">
+        {/* Left Telemetry Panel with 3 Red Bars (Top Speed, Balance, Wheelie Ease) */}
+        <div className="pointer-events-auto w-36 sm:w-40 lg:w-60 bg-[#0B1018]/88 border border-slate-700/80 rounded-xl p-2 lg:p-3.5 space-y-1.5 lg:space-y-2.5 shadow-2xl">
           <div>
-            <div className="flex justify-between text-xs text-slate-300 mb-1">
+            <div className="flex justify-between text-[10px] lg:text-xs text-slate-200 mb-0.5 lg:mb-1">
               <span>Top Speed</span>
               <span className="font-mono-num font-bold text-white">{stats.maxSpeedKmh} km/h</span>
             </div>
-            <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
-              <div className="h-full bg-rose-500" style={{ width: `${topSpeedPct}%` }} />
+            <div className="h-1.5 lg:h-2 bg-slate-800 rounded-full overflow-hidden">
+              <div className="h-full bg-rose-500 rounded-full" style={{ width: `${topSpeedPct}%` }} />
             </div>
           </div>
 
           <div>
-            <div className="flex justify-between text-xs text-slate-300 mb-1">
+            <div className="flex justify-between text-[10px] lg:text-xs text-slate-200 mb-0.5 lg:mb-1">
               <span>Balance</span>
               <span className="font-mono-num font-bold text-white">{balancePct}</span>
             </div>
-            <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
-              <div className="h-full bg-rose-500" style={{ width: `${balancePct}%` }} />
+            <div className="h-1.5 lg:h-2 bg-slate-800 rounded-full overflow-hidden">
+              <div className="h-full bg-rose-500 rounded-full" style={{ width: `${balancePct}%` }} />
             </div>
           </div>
 
           <div>
-            <div className="flex justify-between text-xs text-slate-300 mb-1">
+            <div className="flex justify-between text-[10px] lg:text-xs text-slate-200 mb-0.5 lg:mb-1">
               <span>Wheelie Ease</span>
               <span className="font-mono-num font-bold text-white">{wheeliePct}</span>
             </div>
-            <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
-              <div className="h-full bg-rose-500" style={{ width: `${wheeliePct}%` }} />
+            <div className="h-1.5 lg:h-2 bg-slate-800 rounded-full overflow-hidden">
+              <div className="h-full bg-rose-500 rounded-full" style={{ width: `${wheeliePct}%` }} />
             </div>
           </div>
         </div>
 
-        {/* Right Rider Gear Selector */}
-        <div className="pointer-events-auto hidden md:flex flex-col gap-2 w-56 bg-[#0D131D]/90 border border-slate-700/80 rounded-xl p-3.5 shadow-2xl">
-          <div className="text-xs uppercase tracking-widest text-slate-400 font-semibold">
-            Rider Outfit
+        {/* Right Rider Outfit Selector (Accessible on mobile & desktop!) */}
+        <div className="pointer-events-auto flex flex-col gap-1 lg:gap-1.5 w-36 sm:w-40 lg:w-52 bg-[#0B1018]/88 border border-slate-700/80 rounded-xl p-2 lg:p-3 shadow-2xl">
+          <div className="flex items-center justify-between text-[9px] lg:text-xs uppercase tracking-wider text-slate-400 font-bold">
+            <span>Rider Gear</span>
+            <span className="text-sky-300 truncate max-w-[72px]">{activeRider.label.split(' ')[0]}</span>
           </div>
-          {RIDER_STYLES.map((style) => {
-            const active = saveData.selectedRider === style.id;
-            return (
-              <button
-                key={style.id}
-                type="button"
-                onClick={() => onSelectRider(style.id)}
-                className={`w-full px-3 py-1.5 rounded-lg border text-left text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${
-                  active
-                    ? 'bg-[#162336] border-sky-400 text-white'
-                    : 'bg-[#111824] border-slate-700 text-slate-300 hover:border-slate-500'
-                }`}
-              >
-                <img
-                  src={style.helmetImg}
-                  alt={style.label}
-                  className="w-7 h-7 object-contain shrink-0 drop-shadow"
-                />
-                <span className="truncate">{style.label}</span>
-              </button>
-            );
-          })}
+          <div className="flex flex-col gap-1 lg:gap-1.5">
+            {RIDER_STYLES.map((style) => {
+              const active = saveData.selectedRider === style.id;
+              return (
+                <button
+                  key={style.id}
+                  type="button"
+                  onClick={() => onSelectRider(style.id)}
+                  className={`w-full px-1.5 lg:px-2.5 py-1 lg:py-1.5 rounded-lg border text-left text-[10px] lg:text-xs font-semibold flex items-center gap-1.5 lg:gap-2 transition cursor-pointer ${
+                    active
+                      ? 'bg-[#162336] border-sky-400 text-white'
+                      : 'bg-[#111824] border-slate-700 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <img
+                    src={style.helmetImg}
+                    alt={style.label}
+                    className="w-4 h-4 lg:w-6 lg:h-6 object-contain shrink-0"
+                  />
+                  <span className="truncate">{style.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Bottom Bar: Bike Model Selector + 4 Component Upgrade Cards */}
-      <div className="pointer-events-auto flex flex-col lg:flex-row items-center justify-between gap-4">
-        {/* 4 Component Upgrade Cards (Engine, CVT, Tires, Brakes) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full lg:w-auto">
-          {UPGRADE_SPECS.map((u) => {
+      {/* Bottom Bar: 5 Turquoise Upgrade Tiles + Bike Name/Select + Right Bike Arrows & RACE CTA */}
+      <div className="pointer-events-auto flex flex-nowrap items-end justify-between gap-1.5 lg:gap-2.5">
+        {/* 5 Turquoise Component Upgrade Tiles (Brakes, Tires, CVT, Oil, Engine) */}
+        <div className="grid grid-cols-5 gap-1 lg:gap-2 shrink-0">
+          {orderedUpgrades.map((u) => {
             const lvl = upgrades[u.key];
             const maxed = lvl >= u.maxLevel;
             const cost = getUpgradeCost(u.key, lvl);
             const canBuy = unlocked && !maxed && saveData.dinars >= cost;
+            const pct = Math.round((lvl / u.maxLevel) * 100);
 
             return (
               <button
@@ -175,54 +223,46 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
                 type="button"
                 disabled={!canBuy}
                 onClick={() => onBuyUpgrade(viewingBike, u.key)}
-                className="bg-[#0E1824]/92 hover:bg-[#162436] disabled:opacity-65 border border-slate-700 hover:border-emerald-400/70 rounded-lg px-3 py-2 text-left transition cursor-pointer disabled:cursor-not-allowed min-w-[106px]"
+                title={
+                  !unlocked
+                    ? 'Unlock motorcycle first'
+                    : maxed
+                      ? `${u.label} Maxed`
+                      : `Upgrade ${u.label} for ${cost} DA`
+                }
+                className="w-[48px] sm:w-[54px] lg:w-[74px] bg-[#0B1722]/94 hover:bg-[#13283B] disabled:opacity-70 border border-cyan-400/55 hover:border-cyan-300 rounded-lg px-1 lg:px-1.5 py-1 lg:py-2 flex flex-col items-center text-center transition cursor-pointer disabled:cursor-not-allowed shadow-[0_0_12px_rgba(34,211,238,0.14)]"
               >
-                <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
-                  <span className="font-semibold">{u.label}</span>
-                  <span className="font-mono-num text-emerald-400 font-bold">
-                    {Math.round((lvl / u.maxLevel) * 100)}%
-                  </span>
-                </div>
-                <div className="mt-1 text-[11px] font-mono-num text-amber-400 font-bold">
-                  {!unlocked ? 'LOCKED' : maxed ? 'MAXED' : `+UPGRADE · ${cost} DA`}
-                </div>
+                <div className="mb-0.5 scale-90 lg:scale-100">{UPGRADE_ICONS[u.key]}</div>
+                <span className="text-[9px] lg:text-[10px] font-semibold text-slate-200 leading-tight truncate w-full">
+                  {u.label}
+                </span>
+                <span className="font-mono-num text-[11px] lg:text-sm font-extrabold text-cyan-300 leading-tight">
+                  {pct}%
+                </span>
+                <span className="font-mono-num text-[8px] lg:text-[9px] font-bold text-amber-300 leading-tight mt-0.5">
+                  {!unlocked ? 'LOCK' : maxed ? 'MAX' : `${cost} DA`}
+                </span>
               </button>
             );
           })}
         </div>
 
-        {/* Bike Switcher & Equip/Unlock CTA */}
-        <div className="flex items-center gap-3 bg-[#0D131D]/92 border border-slate-700 rounded-xl px-3.5 py-2 shadow-xl">
-          <button
-            type="button"
-            aria-label="Previous motorcycle"
-            onClick={() => onBrowseBike(prevBike.id)}
-            className="w-10 h-10 rounded-lg bg-[#162030] hover:bg-[#1E2C42] flex items-center justify-center text-white cursor-pointer"
-          >
-            <ChevronLeft className="w-5 h-5" />
-          </button>
-
-          <div className="text-center min-w-[140px]">
-            <h1 className="font-display font-extrabold italic text-2xl tracking-wider text-rose-400 leading-none">
+        {/* Center Bike Title + Unlock / Select Action */}
+        <div className="flex items-center gap-2 lg:gap-2.5 px-2 lg:px-3 py-1 lg:py-1.5 rounded-xl bg-[#0B1018]/85 border border-slate-700/75 min-w-0">
+          <div className="text-center min-w-0">
+            <h1 className="font-display font-extrabold italic text-lg sm:text-xl lg:text-3xl tracking-wider text-white drop-shadow-[0_0_8px_rgba(220,38,38,0.85)] leading-none truncate">
               {spec.name}
             </h1>
-            <div className="text-[11px] text-slate-400 mt-0.5 truncate">{spec.tagline}</div>
+            <div className="hidden lg:block text-[10px] text-slate-400 truncate max-w-[180px]">
+              {spec.tagline}
+            </div>
           </div>
-
-          <button
-            type="button"
-            aria-label="Next motorcycle"
-            onClick={() => onBrowseBike(nextBike.id)}
-            className="w-10 h-10 rounded-lg bg-[#162030] hover:bg-[#1E2C42] flex items-center justify-center text-white cursor-pointer"
-          >
-            <ChevronRight className="w-5 h-5" />
-          </button>
 
           <button
             type="button"
             disabled={!unlocked && !canAffordUnlock}
             onClick={() => onUnlockOrSelectBike(viewingBike)}
-            className={`px-4 py-2 rounded-lg font-display font-bold text-base tracking-wide whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+            className={`px-2 lg:px-3 py-1 lg:py-1.5 rounded-lg font-display font-bold text-xs lg:text-sm tracking-wide whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
               selected
                 ? 'bg-emerald-600/90 text-white border border-emerald-300'
                 : unlocked
@@ -235,10 +275,54 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
             ) : unlocked ? (
               'SELECT'
             ) : (
-              <span className="flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5" /> {spec.unlockCost} DA
+              <span className="flex items-center gap-1">
+                <Lock className="w-3 h-3 lg:w-3.5 lg:h-3.5" /> {spec.unlockCost} DA
               </span>
             )}
+          </button>
+        </div>
+
+        {/* Right Bike Carousel Arrows + White Silhouette RACE Button */}
+        <div className="flex items-center gap-1.5 lg:gap-2 bg-[#0B1018]/88 border border-slate-700/80 rounded-xl px-1.5 lg:px-2.5 py-1 lg:py-1.5 shadow-xl shrink-0">
+          <button
+            type="button"
+            aria-label="Previous motorcycle"
+            onClick={() => onBrowseBike(prevBike.id)}
+            className="w-7 h-8 lg:w-9 lg:h-10 rounded-lg bg-[#151E2E] hover:bg-[#1E2C42] flex items-center justify-center text-amber-300 cursor-pointer"
+          >
+            <ChevronsLeft className="w-4 h-4 lg:w-5 lg:h-5" />
+          </button>
+
+          <button
+            type="button"
+            data-start="true"
+            onClick={onStartRace}
+            className="px-2.5 lg:px-4 py-1 lg:py-1.5 rounded-lg bg-[#007A3D] hover:bg-[#008F48] border border-white/80 text-white flex items-center gap-1.5 lg:gap-2 transition cursor-pointer whitespace-nowrap"
+          >
+            <svg viewBox="0 0 46 34" className="w-5 h-4 lg:w-7 lg:h-5 shrink-0" aria-hidden="true">
+              <circle cx="11" cy="25" r="5.5" fill="none" stroke="#FFFFFF" strokeWidth="2.5" />
+              <circle cx="35" cy="25" r="5.5" fill="none" stroke="#FFFFFF" strokeWidth="2.5" />
+              <path
+                d="M11 25 L20 14 L30 14 L35 25 M27 14 L31 6"
+                fill="none"
+                stroke="#FFFFFF"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="font-display font-extrabold italic text-sm lg:text-xl tracking-wider leading-none">
+              PLAY
+            </span>
+          </button>
+
+          <button
+            type="button"
+            aria-label="Next motorcycle"
+            onClick={() => onBrowseBike(nextBike.id)}
+            className="w-7 h-8 lg:w-9 lg:h-10 rounded-lg bg-[#151E2E] hover:bg-[#1E2C42] flex items-center justify-center text-amber-300 cursor-pointer"
+          >
+            <ChevronsRight className="w-4 h-4 lg:w-5 lg:h-5" />
           </button>
         </div>
       </div>

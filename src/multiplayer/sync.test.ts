@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialPlayerRaceState } from '../game/physics';
-import { isValidServerUrl } from './client';
 import {
   MOTION_FLAG_BRAKING,
+  MOTION_FLAG_BURNOUT,
   MOTION_FLAG_FINISHED,
   MOTION_FLAG_WHEELIE,
   MP_INTERPOLATION_DELAY_MS,
@@ -100,18 +100,32 @@ test('RemoteSyncInterpolator smoothly interpolates between snapshots and bounds 
   // Extrapolation bounded to <= 240ms even if network stalls for 2 seconds
   const stalled = interp.sampleAll(3100 + MP_INTERPOLATION_DELAY_MS, 1 / 60)[0];
   assert.ok(stalled.distanceM <= 110 + 40 * 0.24 + 0.01);
+
+  // Burnout state keeps front wheel still at speed 0 while spinning rear wheel
+  const boInterp = new RemoteSyncInterpolator();
+  boInterp.setRacerMeta('p3', 'Sofiane', 'driver_rr', 'track_blue');
+  boInterp.pushSnapshot(2000, {
+    id: 'p3',
+    d: 50,
+    v: 0,
+    l: 2,
+    w: 0,
+    p: 0,
+    s: 0,
+    t: 0.9,
+    b: 0.85,
+    f: MOTION_FLAG_BURNOUT | MOTION_FLAG_BRAKING,
+    ws: 0,
+    ts: 2000,
+  });
+  const bo = boInterp.sampleAll(2000 + MP_INTERPOLATION_DELAY_MS, 0.1)[0];
+  assert.equal(bo.isBurnout, true);
+  assert.equal(bo.wheelSpinRad, 0);
+  assert.ok(bo.rearWheelSpinRad > 0);
 });
 
 test('ServerClockSync tracks server clock offset smoothly', () => {
   const clock = new ServerClockSync();
   clock.observe(2000, 1000); // +1000ms offset
   assert.equal(clock.nowServerMs(1500), 2500);
-});
-
-test('isValidServerUrl rejects empty/fake non-http strings and accepts valid Render HTTPS URLs', () => {
-  assert.equal(isValidServerUrl(''), false);
-  assert.equal(isValidServerUrl('not-a-url'), false);
-  assert.equal(isValidServerUrl('ftp://example.com'), false);
-  assert.equal(isValidServerUrl('https://fx-moto.onrender.com'), true);
-  assert.equal(isValidServerUrl('http://localhost:3001'), true);
 });

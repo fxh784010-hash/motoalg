@@ -12,8 +12,8 @@ import {
   TEMP_WAV_ASSETS,
 } from './audioProfiles';
 
-test('three independent motorcycle audio profiles exist with all 7 separate asset slots and honest temporary placeholder flags', () => {
-  assert.deepEqual(Object.keys(AUDIO_PROFILES).sort(), ['driver_rr', 'peugeot_103', 'tmax']);
+test('four independent motorcycle audio profiles exist with all 7 separate asset slots and honest temporary placeholder flags', () => {
+  assert.deepEqual(Object.keys(AUDIO_PROFILES).sort(), ['driver_rr', 'peugeot_103', 'tmax', 'vms']);
 
   for (const profile of Object.values(AUDIO_PROFILES)) {
     for (const { key } of AUDIO_SLOT_LABELS) {
@@ -32,13 +32,15 @@ test('three independent motorcycle audio profiles exist with all 7 separate asse
   }
 });
 
-test('audio profiles are acoustically differentiated: TMAX deep/smooth, DRIVER RR sharp/sporty, Peugeot 103 light moped', () => {
+test('audio profiles are acoustically differentiated: TMAX deep, DRIVER RR sporty, VMS midrange, Peugeot 103 light moped', () => {
   const tmax = AUDIO_PROFILES.tmax;
   const driver = AUDIO_PROFILES.driver_rr;
+  const vms = AUDIO_PROFILES.vms;
   const moped = AUDIO_PROFILES.peugeot_103;
 
   assert.ok(tmax.lowShelfDb > driver.lowShelfDb);
-  assert.ok(tmax.pitchAtIdle < driver.pitchAtIdle);
+  assert.ok(tmax.pitchAtIdle < vms.pitchAtIdle);
+  assert.ok(vms.pitchAtIdle < driver.pitchAtIdle);
   assert.ok(driver.pitchAtIdle < moped.pitchAtIdle);
 
   assert.ok(driver.driveAmount > tmax.driveAmount);
@@ -89,7 +91,22 @@ test('engine DSP mix transitions smoothly across idle, acceleration, high RPM, a
     isWheelie: false,
   });
   assert.ok(decel.decelGain > 0.7);
+  assert.ok(decel.brakeSquealGain > 0.1);
   assert.ok(decel.filterCutoffHz < highRpm.filterCutoffHz);
+
+  const burnout = computeEngineMix(profile, {
+    speedKmh: 0,
+    maxSpeedKmh: 160,
+    throttle: 0.9,
+    brakePressure: 0.85,
+    isWheelie: false,
+    isBurnout: true,
+    burnoutIntensity: 0.85,
+  });
+  assert.ok(burnout.rpmNormalized > 0.75);
+  assert.ok(burnout.burnoutScreechGain > 0.6);
+  assert.equal(idle.idlePulseDepth > 0.1, true);
+  assert.equal(burnout.idlePulseDepth, 0);
 });
 
 test('master and individual volume settings compute correctly and mute silences master cleanly', () => {
@@ -118,5 +135,6 @@ test('resolveAudioProfileId maps bikes accurately and honors manual profile over
   assert.equal(resolveAudioProfileId('tmax', 'auto'), 'tmax');
   assert.equal(resolveAudioProfileId('driver_rr', 'auto'), 'driver_rr');
   assert.equal(resolveAudioProfileId('driver_sport', 'auto'), 'driver_rr');
+  assert.equal(resolveAudioProfileId('tmax', 'vms'), 'vms');
   assert.equal(resolveAudioProfileId('tmax', 'peugeot_103'), 'peugeot_103');
 });

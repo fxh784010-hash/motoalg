@@ -9,12 +9,15 @@ import {
 } from 'lucide-react';
 import { radioEngine } from '../game/radio';
 import type { HudSnapshot, InputState } from '../game/types';
+import type { ConnectionStatus } from '../multiplayer/client';
 import { RadioPanel } from './RadioPanel';
+import { ServerStatusDot } from './ServerStatusDot';
 import { SpeedometerDial } from './SpeedometerDial';
 
 interface RaceHudProps {
   hud: HudSnapshot;
   muted: boolean;
+  mpConnStatus: ConnectionStatus;
   onPause: () => void;
   onOpenAudio: () => void;
   onToggleMute: () => void;
@@ -34,6 +37,7 @@ function formatPlace(pos: number): string {
 export const RaceHud: React.FC<RaceHudProps> = ({
   hud,
   muted,
+  mpConnStatus,
   onPause,
   onOpenAudio,
   onToggleMute,
@@ -99,12 +103,11 @@ export const RaceHud: React.FC<RaceHudProps> = ({
     onAnalogControl({ steerAxis: 0 });
   };
 
-  // Analog Accelerator Throttle Pedal Handlers
+  // Progressive Analog Accelerator Throttle Pedal Handlers (0.28..1.0 vertical drag + progressive physics ramp)
   const computeThrottleFromPointer = (el: HTMLButtonElement, clientY: number) => {
     const rect = el.getBoundingClientRect();
-    // Pressing lower/middle applies smooth 0.55..1.0; dragging up toward top boosts to 1.0
-    const ratio = 1 - (clientY - rect.top) / Math.max(1, rect.height);
-    const val = Math.max(0.55, Math.min(1, 0.55 + ratio * 0.55));
+    const ratio = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / Math.max(1, rect.height)));
+    const val = Math.max(0.28, Math.min(1, 0.28 + ratio * 0.72));
     setThrottleVal(val);
     onAnalogControl({ throttle: val });
   };
@@ -127,13 +130,25 @@ export const RaceHud: React.FC<RaceHudProps> = ({
     onAnalogControl({ throttle: 0 });
   };
 
-  // Progressive Red Brake Control Handlers
+  // Progressive Red Motorcycle Brake Control Handlers (0.30..1.0 vertical drag + progressive physics ramp)
+  const computeBrakeFromPointer = (el: HTMLButtonElement, clientY: number) => {
+    const rect = el.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / Math.max(1, rect.height)));
+    const val = Math.max(0.32, Math.min(1, 0.32 + ratio * 0.68));
+    setBrakeVal(val);
+    onAnalogControl({ brakePressure: val });
+  };
+
   const handleBrakeDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     brakePointerId.current = e.pointerId;
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    setBrakeVal(1);
-    onAnalogControl({ brakePressure: 1 });
+    computeBrakeFromPointer(e.currentTarget, e.clientY);
+  };
+
+  const handleBrakeMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (brakePointerId.current !== e.pointerId) return;
+    computeBrakeFromPointer(e.currentTarget, e.clientY);
   };
 
   const handleBrakeRelease = () => {
@@ -281,8 +296,9 @@ export const RaceHud: React.FC<RaceHudProps> = ({
           </div>
         )}
 
-        {/* Upper-Right Realistic Circular Speedometer */}
-        <div className="shrink-0">
+        {/* Upper-Right Live Corner Server Dot + Realistic Circular Speedometer */}
+        <div className="shrink-0 flex items-start gap-2">
+          <ServerStatusDot status={mpConnStatus} compact />
           <SpeedometerDial speedKmh={hud.speedKmh} maxDialKmh={hud.maxDialKmh} />
         </div>
       </div>
@@ -374,30 +390,36 @@ export const RaceHud: React.FC<RaceHudProps> = ({
             </svg>
           </div>
 
-          {/* Realistic Red Motorcycle Brake Control */}
+          {/* Realistic Red Progressive Motorcycle Brake Control */}
           <button
             type="button"
             aria-label="Brake"
             onPointerDown={handleBrakeDown}
+            onPointerMove={handleBrakeMove}
             onPointerUp={handleBrakeRelease}
             onPointerCancel={handleBrakeRelease}
-            className="touch-control relative w-[86px] h-[76px] sm:w-[96px] sm:h-[84px] rounded-xl bg-gradient-to-b from-[#3A1118] to-[#1A080C] border-2 border-rose-500/80 shadow-[0_8px_22px_rgba(0,0,0,0.6)] flex flex-col items-center justify-center transition-transform cursor-pointer"
+            className="touch-control relative w-[86px] h-[82px] sm:w-[98px] sm:h-[92px] rounded-xl bg-gradient-to-b from-[#3A1118] to-[#1A080C] border-2 border-rose-500/80 shadow-[0_8px_22px_rgba(0,0,0,0.6)] flex flex-col items-center justify-between py-2 px-2 transition-transform cursor-pointer"
             style={{
-              transform: brakeVal > 0 ? 'translateY(3px) scale(0.96)' : 'translateY(0) scale(1)',
+              transform: brakeVal > 0 ? `translateY(2px) scale(${0.99 - brakeVal * 0.03})` : 'translateY(0) scale(1)',
               boxShadow:
                 brakeVal > 0
                   ? '0 0 22px rgba(244, 63, 94, 0.55), inset 0 2px 8px rgba(0,0,0,0.6)'
                   : '0 8px 22px rgba(0,0,0,0.6)',
             }}
           >
+            <div className="w-full h-1 rounded-full bg-rose-950/90 overflow-hidden">
+              <div
+                className="h-full bg-rose-400"
+                style={{ width: `${Math.round(brakeVal * 100)}%` }}
+              />
+            </div>
             <svg viewBox="0 0 80 44" className="w-16 h-9 pointer-events-none">
               <rect x="8" y="8" width="64" height="26" rx="6" fill="#B91C1C" stroke="#FCA5A5" strokeWidth="1.5" />
-              {/* Machined Pedal Grip Grooves */}
               <line x1="18" y1="14" x2="62" y2="14" stroke="#450A0A" strokeWidth="3" strokeLinecap="round" />
               <line x1="18" y1="21" x2="62" y2="21" stroke="#450A0A" strokeWidth="3" strokeLinecap="round" />
               <line x1="18" y1="28" x2="62" y2="28" stroke="#450A0A" strokeWidth="3" strokeLinecap="round" />
             </svg>
-            <span className="text-[11px] font-display font-bold tracking-widest text-rose-200 mt-0.5">
+            <span className="text-[11px] font-display font-bold tracking-widest text-rose-200 leading-none">
               BRAKE
             </span>
           </button>

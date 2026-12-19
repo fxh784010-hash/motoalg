@@ -16,6 +16,7 @@ export interface UpgradeLevels {
   cvt: number; // 1..4
   tires: number; // 1..4
   brakes: number; // 1..4
+  oil: number; // 1..4
 }
 
 export interface BikeModelSpec {
@@ -32,7 +33,7 @@ export interface BikeModelSpec {
   defaultRiderStyle: RiderStyleId;
 }
 
-export type AudioProfileId = 'tmax' | 'driver_rr' | 'peugeot_103';
+export type AudioProfileId = 'tmax' | 'driver_rr' | 'vms' | 'peugeot_103';
 
 export interface AudioVolumeSettings {
   master: number; // 0..1
@@ -91,8 +92,11 @@ export interface PlayerRaceState {
   suspensionOffset: number;
   suspensionVel: number;
   wheelSpinRad: number;
+  rearWheelSpinRad: number;
   isWheelie: boolean;
   isBraking: boolean;
+  isBurnout: boolean;
+  burnoutIntensity: number; // 0..1
   throttleRamp: number; // 0..1 smooth analog throttle build
   brakeRamp: number; // 0..1 smooth progressive brake build
   steerAngleDeg: number; // visual handlebar/lean feedback

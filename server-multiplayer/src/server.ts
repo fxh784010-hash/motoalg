@@ -8,13 +8,31 @@ import { MultiplayerRoomManager } from './rooms.js';
 const PORT = Number(process.env.PORT || 3001);
 const CLIENT_ORIGINS = (process.env.CLIENT_ORIGINS || '*')
   .split(',')
-  .map((s) => s.trim())
+  .map((s) => s.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
+const allowAllOrigins = CLIENT_ORIGINS.includes('*') || CLIENT_ORIGINS.length === 0;
+if (allowAllOrigins && process.env.NODE_ENV === 'production') {
+  console.warn(
+    '[security] CLIENT_ORIGINS is wildcard (*). Set CLIENT_ORIGINS to your frontend origin(s) in production.'
+  );
+}
+
+function isOriginAllowed(origin: string | undefined): boolean {
+  if (allowAllOrigins) return true;
+  if (!origin) return true; // Non-browser clients / server health checks have no Origin header
+  const clean = origin.trim().replace(/\/+$/, '');
+  return CLIENT_ORIGINS.includes(clean);
+}
+
 const app = express();
+app.disable('x-powered-by');
 app.use(
   cors({
-    origin: CLIENT_ORIGINS.includes('*') ? true : CLIENT_ORIGINS,
+    origin: (origin, cb) => {
+      if (isOriginAllowed(origin)) cb(null, true);
+      else cb(new Error('Origin not allowed'));
+    },
   })
 );
 
@@ -29,13 +47,35 @@ app.get('/health', (_req: Request, res: Response) => {
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: CLIENT_ORIGINS.includes('*') ? true : CLIENT_ORIGINS,
+    origin: (origin, cb) => {
+      if (isOriginAllowed(origin)) cb(null, true);
+      else cb(new Error('Origin not allowed'));
+    },
     methods: ['GET', 'POST'],
   },
+  allowRequest: (req, callback) => {
+    const allowed = isOriginAllowed(req.headers.origin);
+    callback(allowed ? null : 'Origin not allowed', allowed);
+  },
+  maxHttpBufferSize: 8192,
   transports: ['websocket', 'polling'],
 });
 
 const manager = new MultiplayerRoomManager();
+
+function createSocketRateLimiter(maxPerSecond: number) {
+  let windowStart = Date.now();
+  let count = 0;
+  return (): boolean => {
+    const now = Date.now();
+    if (now - windowStart >= 1000) {
+      windowStart = now;
+      count = 0;
+    }
+    count++;
+    return count <= maxPerSecond;
+  };
+}
 
 function emitQueueStatus(mode: MatchSize): void {
   const queuedIds = manager.getQueuePlayerIds(mode);
@@ -52,7 +92,11 @@ function emitQueueStatus(mode: MatchSize): void {
 }
 
 io.on('connection', (socket) => {
+  const allowLobbyEvent = createSocketRateLimiter(12);
+  const allowMotionEvent = createSocketRateLimiter(45);
+
   socket.on(MP_EVENTS.PLAYER_HELLO, (payload = {}) => {
+    if (!allowLobbyEvent() || typeof payload !== 'object' || payload === null) return;
     const { session, activeRoom } = manager.handleHello(socket.id, payload);
     if (activeRoom) {
       void socket.join(activeRoom.roomCode);
@@ -77,6 +121,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on(MP_EVENTS.MATCHMAKING_JOIN, (payload: { mode?: MatchSize; bikeId?: unknown; riderStyle?: unknown; nickname?: unknown } = {}) => {
+    if (!allowLobbyEvent() || typeof payload !== 'object' || payload === null) return;
     const mode: MatchSize = payload.mode === 4 ? 4 : 2;
     const res = manager.joinMatchmaking(
       socket.id,
@@ -110,6 +155,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on(MP_EVENTS.MATCHMAKING_LEAVE, () => {
+    if (!allowLobbyEvent()) return;
     const session = manager.getSessionBySocket(socket.id);
     if (!session) return;
     const removedMode = manager.removeFromQueues(session.playerId);
@@ -123,6 +169,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on(MP_EVENTS.ROOM_CREATE, (payload: { maxPlayers?: MatchSize; bikeId?: unknown; riderStyle?: unknown; nickname?: unknown } = {}) => {
+    if (!allowLobbyEvent() || typeof payload !== 'object' || payload === null) return;
     const maxPlayers: MatchSize = payload.maxPlayers === 4 ? 4 : 2;
     const res = manager.createRoom(
       socket.id,
@@ -140,6 +187,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on(MP_EVENTS.ROOM_JOIN, (payload: { roomCode?: string; bikeId?: unknown; riderStyle?: unknown; nickname?: unknown } = {}) => {
+    if (!allowLobbyEvent() || typeof payload !== 'object' || payload === null) return;
     const res = manager.joinRoom(
       socket.id,
       payload.roomCode,
@@ -156,6 +204,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on(MP_EVENTS.ROOM_LEAVE, () => {
+    if (!allowLobbyEvent()) return;
     const { roomCode, roomSnapshot } = manager.leaveRoom(socket.id);
     if (roomCode) {
       void socket.leave(roomCode);
@@ -166,6 +215,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on(MP_EVENTS.ROOM_READY, (payload: { ready?: boolean } = {}) => {
+    if (!allowLobbyEvent() || typeof payload !== 'object' || payload === null) return;
     const res = manager.setReady(socket.id, Boolean(payload.ready));
     if (res.error || !res.room) {
       socket.emit(MP_EVENTS.ROOM_ERROR, { code: 'ROOM_READY_ERR', message: res.error || 'Cannot set ready.' });
@@ -175,6 +225,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on(MP_EVENTS.ROOM_BIKE, (payload: { bikeId?: unknown; riderStyle?: unknown } = {}) => {
+    if (!allowLobbyEvent() || typeof payload !== 'object' || payload === null) return;
     const res = manager.updateBikeAppearance(socket.id, payload.bikeId, payload.riderStyle);
     if (res.error || !res.room) {
       socket.emit(MP_EVENTS.ROOM_ERROR, { code: 'ROOM_BIKE_ERR', message: res.error || 'Cannot update bike.' });
@@ -184,6 +235,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on(MP_EVENTS.ROOM_RESYNC, () => {
+    if (!allowLobbyEvent()) return;
     const session = manager.getSessionBySocket(socket.id);
     if (!session?.roomCode) return;
     const snap = manager.getRoomSnapshot(session.roomCode);
@@ -203,10 +255,12 @@ io.on('connection', (socket) => {
   });
 
   socket.on(MP_EVENTS.RACE_STATE, (motion) => {
+    if (!allowMotionEvent() || typeof motion !== 'object' || motion === null) return;
     manager.applyMotionUpdate(socket.id, motion);
   });
 
   socket.on(MP_EVENTS.RACE_FINISH_CLAIM, (payload = {}) => {
+    if (!allowLobbyEvent() || typeof payload !== 'object' || payload === null) return;
     const finished = manager.handleFinishClaim(socket.id, payload);
     if (finished) {
       io.to(finished.roomCode).emit(MP_EVENTS.RACE_RESULTS, {

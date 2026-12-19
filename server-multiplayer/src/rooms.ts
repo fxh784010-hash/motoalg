@@ -19,6 +19,9 @@ const VALID_RIDERS = new Set<RiderStyleId>(['track_black', 'track_blue', 'vest_b
 const MAX_PLAUSIBLE_SPEED_MPS = 68;
 const RECONNECT_GRACE_MS = 20_000;
 const COUNTDOWN_DURATION_MS = 3_000;
+const MAX_ROOMS = 400;
+const PLAYER_ID_REGEX = /^[a-zA-Z0-9_-]{2,32}$/;
+const ROOM_CODE_REGEX = /^DZ[A-Z0-9]{4,8}$/;
 
 export interface ServerSession {
   playerId: string;
@@ -99,10 +102,10 @@ export class MultiplayerRoomManager {
     },
     nowMs = Date.now()
   ): { session: ServerSession; activeRoom: RoomSnapshot | null } {
-    const rawId =
-      typeof payload.playerId === 'string' && payload.playerId.trim().length >= 2
-        ? payload.playerId.trim().slice(0, 32)
-        : `dz-${crypto.randomBytes(6).toString('hex')}`;
+    const candidateId = typeof payload.playerId === 'string' ? payload.playerId.trim() : '';
+    const rawId = PLAYER_ID_REGEX.test(candidateId)
+      ? candidateId
+      : `dz-${crypto.randomBytes(6).toString('hex')}`;
 
     const existing = this.sessions.get(rawId);
     const tokenMatches =
@@ -264,6 +267,7 @@ export class MultiplayerRoomManager {
     if (!session) return { error: 'Player session not initialized.' };
     if (maxPlayers !== 2 && maxPlayers !== 4) return { error: 'Room capacity must be 2 or 4.' };
     if (session.roomCode) return { error: 'Already in a room.' };
+    if (this.rooms.size >= MAX_ROOMS) return { error: 'Server room capacity reached. Try again shortly.' };
 
     this.removeFromQueues(session.playerId);
     session.bikeId = sanitizeBike(bikeId);
@@ -288,6 +292,7 @@ export class MultiplayerRoomManager {
     if (session.roomCode) return { error: 'Leave your current room first.' };
 
     const code = typeof roomCodeRaw === 'string' ? roomCodeRaw.trim().toUpperCase() : '';
+    if (!ROOM_CODE_REGEX.test(code)) return { error: 'Invalid room code format.' };
     const room = this.rooms.get(code);
     if (!room) return { error: `Room "${code}" does not exist.` };
     if (room.phase !== 'lobby') return { error: 'Race has already started in this room.' };
@@ -390,16 +395,17 @@ export class MultiplayerRoomManager {
       typeof raw.ws === 'number' && Number.isFinite(raw.ws) ? Math.max(rp.wheelieScore, Math.round(raw.ws)) : rp.wheelieScore;
     rp.wheelieScore = wheelieScore;
 
+    const clientFlags = typeof raw.f === 'number' ? raw.f & 0b1011 : 0;
     rp.lastMotion = {
       d: Math.round(clampedDist * 100) / 100,
       v: Math.round(clampedSpeed * 100) / 100,
-      l: Math.round(clamp(typeof raw.l === 'number' ? raw.l : rp.lastMotion.l, 0, 3) * 100) / 100,
-      w: Math.round(clamp(typeof raw.w === 'number' ? raw.w : 0, 0, 45) * 10) / 10,
-      p: Math.round(clamp(typeof raw.p === 'number' ? raw.p : 0, -10, 10) * 10) / 10,
-      s: Math.round(clamp(typeof raw.s === 'number' ? raw.s : 0, -45, 45) * 10) / 10,
-      t: Math.round(clamp(typeof raw.t === 'number' ? raw.t : 0, 0, 1) * 100) / 100,
-      b: Math.round(clamp(typeof raw.b === 'number' ? raw.b : 0, 0, 1) * 100) / 100,
-      f: typeof raw.f === 'number' ? raw.f & 0b111 : 0,
+      l: Math.round(clamp(typeof raw.l === 'number' && Number.isFinite(raw.l) ? raw.l : rp.lastMotion.l, 0, 3) * 100) / 100,
+      w: Math.round(clamp(typeof raw.w === 'number' && Number.isFinite(raw.w) ? raw.w : 0, 0, 45) * 10) / 10,
+      p: Math.round(clamp(typeof raw.p === 'number' && Number.isFinite(raw.p) ? raw.p : 0, -10, 10) * 10) / 10,
+      s: Math.round(clamp(typeof raw.s === 'number' && Number.isFinite(raw.s) ? raw.s : 0, -45, 45) * 10) / 10,
+      t: Math.round(clamp(typeof raw.t === 'number' && Number.isFinite(raw.t) ? raw.t : 0, 0, 1) * 100) / 100,
+      b: Math.round(clamp(typeof raw.b === 'number' && Number.isFinite(raw.b) ? raw.b : 0, 0, 1) * 100) / 100,
+      f: clientFlags | (rp.finished ? MOTION_FLAG_FINISHED : 0),
       ws: wheelieScore,
       ts: nowMs,
     };

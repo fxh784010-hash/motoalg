@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Globe,
   LogOut,
   Plus,
@@ -14,7 +16,6 @@ import {
 import { getBikeSpec } from '../game/storage';
 import type { BikeModelId, RiderStyleId } from '../game/types';
 import {
-  isValidServerUrl,
   multiplayerClient,
   type MultiplayerClientState,
 } from '../multiplayer/client';
@@ -32,26 +33,30 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   onClose,
 }) => {
   const [mp, setMp] = useState<MultiplayerClientState>(() => multiplayerClient.getState());
-  const [urlDraft, setUrlDraft] = useState(() => multiplayerClient.getState().serverUrl);
   const [nicknameDraft, setNicknameDraft] = useState(
     () => multiplayerClient.getState().identity.nickname
   );
   const [joinCode, setJoinCode] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const handleCopyRoomCode = (code: string) => {
+    void navigator.clipboard?.writeText(code).catch(() => {});
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 1800);
+  };
 
   useEffect(() => {
     const initial = multiplayerClient.getState();
-    if (initial.status === 'disconnected' && isValidServerUrl(initial.serverUrl)) {
+    if ((initial.status === 'disconnected' || initial.status === 'error') && initial.serverConfigured) {
       multiplayerClient.connect(selectedBike, selectedRider);
     }
     return multiplayerClient.subscribe((next) => {
       setMp(next);
     });
-    // Connect once on modal open when configured; manual Disconnect stays disconnected
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const isConnected = mp.status === 'connected';
-  const urlValid = isValidServerUrl(urlDraft);
   const myPlayer = mp.room?.players.find((p) => p.playerId === mp.identity.playerId) ?? null;
 
   const statusBadge = (() => {
@@ -98,8 +103,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   const handleSaveAndConnect = (e: React.FormEvent) => {
     e.preventDefault();
     multiplayerClient.setNickname(nicknameDraft);
-    multiplayerClient.setServerUrl(urlDraft);
-    if (isValidServerUrl(urlDraft)) {
+    if (mp.serverConfigured) {
       multiplayerClient.connect(selectedBike, selectedRider);
     }
   };
@@ -121,9 +125,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 ONLINE MULTIPLAYER
               </h2>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                {mp.serverUrl
-                  ? `Socket.IO Client · ${mp.serverUrl}`
-                  : 'Socket.IO Client · Requires a Deployed Node.js Server (Render)'}
+                Real-Time Algiers Highway Racing · 2P &amp; 4P Lobbies
               </p>
             </div>
           </div>
@@ -145,27 +147,38 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
           </div>
         </div>
 
-        {/* Honest Error / Notice Box */}
-        {mp.errorMessage && (
-          <div className="mt-3 px-3.5 py-2.5 rounded-lg bg-rose-950/70 border border-rose-500/60 text-xs text-rose-200 flex items-center justify-between gap-2">
-            <span>{mp.errorMessage}</span>
-            <button
-              type="button"
-              onClick={() => multiplayerClient.clearError()}
-              className="text-rose-300 hover:text-white font-semibold shrink-0 cursor-pointer"
-            >
-              Dismiss
-            </button>
+        {/* Honest Error / Cold-Start Notice Box */}
+        {(mp.errorMessage || mp.status === 'connecting') && (
+          <div
+            className={`mt-3 px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+              mp.errorMessage
+                ? 'bg-rose-950/70 border-rose-500/60 text-rose-200'
+                : 'bg-sky-950/60 border-sky-500/50 text-sky-200'
+            }`}
+          >
+            <span>
+              {mp.errorMessage ||
+                'Connecting to online server (first wake-up may take up to 50 seconds if idle)...'}
+            </span>
+            {mp.errorMessage && (
+              <button
+                type="button"
+                onClick={() => multiplayerClient.clearError()}
+                className="text-rose-300 hover:text-white font-semibold shrink-0 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            )}
           </div>
         )}
 
-        {/* Server Connection & Player Identity */}
+        {/* Rider Identity & Connection Controls (Server endpoint hidden & protected) */}
         <form
           onSubmit={handleSaveAndConnect}
           className="mt-4 bg-[#101926] border border-slate-800 rounded-xl p-3.5 space-y-3"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="block">
+          <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+            <label className="block flex-1">
               <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
                 Rider Name
               </span>
@@ -182,27 +195,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
               />
             </label>
 
-            <label className="block">
-              <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-                Render / Socket.IO Server URL
-              </span>
-              <input
-                type="url"
-                value={urlDraft}
-                onChange={(e) => setUrlDraft(e.target.value)}
-                placeholder="https://your-server.onrender.com"
-                className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0A1018] border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-400"
-              />
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="text-[11px] text-slate-400">
-              Bike: <span className="text-white font-semibold">{getBikeSpec(selectedBike).name}</span> · ID:{' '}
-              <span className="font-mono-num text-slate-300">{mp.identity.playerId}</span>
-            </div>
-
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               {isConnected || mp.status === 'connecting' || mp.status === 'reconnecting' ? (
                 <button
                   type="button"
@@ -214,25 +207,31 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
               ) : (
                 <button
                   type="submit"
-                  disabled={!urlValid}
+                  disabled={!mp.serverConfigured}
                   className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-xs font-bold cursor-pointer disabled:cursor-not-allowed transition"
                 >
-                  Connect to Server
+                  Reconnect
                 </button>
               )}
             </div>
           </div>
+
+          <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <span>
+              Selected Bike: <span className="text-white font-semibold">{getBikeSpec(selectedBike).name}</span>
+            </span>
+            <span>
+              Rider ID: <span className="font-mono-num text-slate-300">{mp.identity.playerId}</span>
+            </span>
+          </div>
         </form>
 
-        {/* Unconfigured Server Explanation */}
+        {/* Service Unavailable Notice */}
         {mp.status === 'unconfigured' && (
           <div className="mt-3 px-3.5 py-3 rounded-xl bg-[#101926] border border-amber-500/40 text-xs text-slate-300 space-y-1">
-            <div className="font-bold text-amber-300">No Multiplayer Server URL Configured</div>
+            <div className="font-bold text-amber-300">Online Service Unavailable</div>
             <p className="leading-relaxed text-slate-300">
-              Deploy the dedicated Node.js + Socket.IO server from{' '}
-              <code className="text-sky-300">server-multiplayer/</code> to Render, then paste its
-              URL above (or set <code className="text-sky-300">VITE_MULTIPLAYER_SERVER_URL</code>).
-              Single-player racing remains fully playable offline.
+              Online racing service is not configured in this build. Single-player highway racing remains fully playable offline.
             </p>
           </div>
         )}
@@ -291,8 +290,28 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 <div className="text-[11px] uppercase tracking-widest text-slate-400">
                   Room Code · {mp.room.maxPlayers} Players
                 </div>
-                <div className="font-display font-extrabold italic text-3xl text-sky-300 tracking-wider">
-                  {mp.room.roomCode}
+                <div className="flex items-center gap-2">
+                  <div className="font-display font-extrabold italic text-3xl text-sky-300 tracking-wider">
+                    {mp.room.roomCode}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyRoomCode(mp.room!.roomCode)}
+                    aria-label="Copy room code"
+                    className="px-2 py-1 rounded-md bg-[#162336] hover:bg-[#1E304A] border border-slate-600 text-[11px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer transition"
+                  >
+                    {copiedCode ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               </div>
 
@@ -395,6 +414,9 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                   <div className="text-xs text-slate-300 font-mono-num">
                     Server Queue: {mp.matchmaking.queuedCount} / {mp.matchmaking.neededCount}
                   </div>
+                  <div className="text-[11px] text-slate-400">
+                    Waiting for real players to join the queue (no bots).
+                  </div>
                   <button
                     type="button"
                     onClick={() => multiplayerClient.leaveMatchmaking()}
@@ -445,7 +467,15 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 ))}
               </div>
 
-              <div className="flex items-center gap-2 pt-0.5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (isConnected && joinCode.trim()) {
+                    multiplayerClient.joinRoom(joinCode, selectedBike, selectedRider);
+                  }
+                }}
+                className="flex items-center gap-2 pt-0.5"
+              >
                 <input
                   type="text"
                   maxLength={8}
@@ -456,16 +486,13 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                   className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#0A1018] border border-slate-700 text-xs font-mono-num uppercase text-white disabled:opacity-45 focus:outline-none focus:border-sky-400"
                 />
                 <button
-                  type="button"
+                  type="submit"
                   disabled={!isConnected || !joinCode.trim()}
-                  onClick={() =>
-                    multiplayerClient.joinRoom(joinCode, selectedBike, selectedRider)
-                  }
                   className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer disabled:cursor-not-allowed shrink-0 transition"
                 >
                   Join
                 </button>
-              </div>
+              </form>
             </div>
           </div>
         )}
