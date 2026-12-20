@@ -222,6 +222,8 @@ export interface CrashState {
   riderSpinVel?: number;
   riderLaneVel?: number;
   riderLaneOffset?: number;
+  /** Seconds left where rider keeps holding the handlebar grips during wheelie_flip before releasing */
+  holdGripTimer?: number;
 }
 
 export interface ChaseRunSummary {

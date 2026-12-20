@@ -113,6 +113,7 @@ class MotoAudioEngine {
   private listeners = new Set<StatusListener>();
   private gestureUnlockerInstalled = false;
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
+  private vanIdleVoice: { osc: OscillatorNode; sub: OscillatorNode; gain: GainNode } | null = null;
 
   public subscribe(listener: StatusListener): () => void {
     this.listeners.add(listener);
@@ -1197,6 +1198,133 @@ class MotoAudioEngine {
     nGain.connect(this.sfxBus);
     noise.start(now);
     noise.stop(now + 0.42);
+  }
+
+  /**
+   * Short double honk (dual-tone European panel van horn) respecting mute & Effects slider.
+   */
+  public playVanHorn(): void {
+    if (this.muted || computeBusGains(this.volumeSettings, this.muted).effects <= 0.01) return;
+    if (!this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const bursts: [number, number][] = [
+      [0.0, 0.13],
+      [0.20, 0.19],
+    ];
+    for (const [offset, dur] of bursts) {
+      for (const freq of [415, 512]) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now + offset);
+
+        const lp = this.ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(1450, now + offset);
+
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.001, now + offset);
+        gain.gain.linearRampToValueAtTime(0.11, now + offset + 0.018);
+        gain.gain.setValueAtTime(0.095, now + offset + dur - 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
+
+        osc.connect(lp);
+        lp.connect(gain);
+        gain.connect(this.sfxBus);
+        osc.start(now + offset);
+        osc.stop(now + offset + dur + 0.02);
+      }
+    }
+  }
+
+  /**
+   * Heavy metallic sheet-panel impact layered with playCrash when colliding with the traffic van.
+   */
+  public playMetalImpact(): void {
+    if (this.muted || computeBusGains(this.volumeSettings, this.muted).effects <= 0.01) return;
+    if (!this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    for (const [freq, endFreq, vol] of [
+      [290, 92, 0.24],
+      [620, 210, 0.15],
+    ]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.18);
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(freq * 1.4, now);
+      bp.Q.setValueAtTime(2.2, now);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(this.sfxBus);
+      osc.start(now);
+      osc.stop(now + 0.24);
+    }
+  }
+
+  /**
+   * Subtle low diesel idle hum for the nearest traffic van with a small Doppler shift as you pass.
+   */
+  public updateTrafficVanAudio(
+    closestDistM: number,
+    closestRelSpeedMps: number,
+    active: boolean
+  ): void {
+    if (
+      !active ||
+      this.muted ||
+      this.enginePaused ||
+      computeBusGains(this.volumeSettings, this.muted).effects <= 0.01 ||
+      Math.abs(closestDistM) > 90
+    ) {
+      this.stopTrafficVanAudio();
+      return;
+    }
+    if (!this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    if (!this.vanIdleVoice) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(62, now);
+      const sub = this.ctx.createOscillator();
+      sub.type = 'triangle';
+      sub.frequency.setValueAtTime(31, now);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(175, now);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      osc.connect(lp);
+      sub.connect(lp);
+      lp.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(now);
+      sub.start(now);
+      this.vanIdleVoice = { osc, sub, gain };
+    }
+    const proximity = Math.max(0, 1 - Math.abs(closestDistM) / 90);
+    // Doppler: slightly higher approaching, slightly lower receding
+    const sign = closestDistM >= 0 ? 1 : -1;
+    const doppler = Math.max(0.84, Math.min(1.18, 1 + sign * Math.min(0.18, Math.abs(closestRelSpeedMps) * 0.004)));
+    this.vanIdleVoice.osc.frequency.setTargetAtTime(64 * doppler, now, 0.08);
+    this.vanIdleVoice.sub.frequency.setTargetAtTime(32 * doppler, now, 0.08);
+    this.vanIdleVoice.gain.gain.setTargetAtTime(0.055 * proximity * proximity, now, 0.08);
+  }
+
+  public stopTrafficVanAudio(): void {
+    if (!this.vanIdleVoice || !this.ctx) return;
+    try {
+      this.vanIdleVoice.gain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.05);
+    } catch {
+      // ignore
+    }
   }
 }
 

@@ -76,6 +76,8 @@ export default function App() {
   const [isMultiplayerRace, setIsMultiplayerRace] = useState(false);
   const [headlightOn, setHeadlightOn] = useState(true);
   const [debugOverlayOpen, setDebugOverlayOpen] = useState(false);
+  const [forceTrafficVan, setForceTrafficVan] = useState(false);
+  const [showAnchors, setShowAnchors] = useState(false);
   const [debugStats, setDebugStats] = useState({ fps: 60, frameMs: 16.6, steps: 2, dpr: 1 });
   const [mpConnStatus, setMpConnStatus] = useState<ConnectionStatus>(
     () => multiplayerClient.getState().status
@@ -587,10 +589,46 @@ export default function App() {
       {debugOverlayOpen && (
         <div
           data-testid="debug-fps-overlay"
-          className="fixed bottom-2 left-2 z-50 pointer-events-none rounded-md bg-black/75 border border-emerald-400/50 px-2 py-1 font-mono-num text-[11px] leading-tight text-emerald-300"
+          className="fixed top-[116px] left-2 z-50 rounded-md bg-black/80 border border-emerald-400/50 px-2.5 py-1.5 font-mono-num text-[11px] leading-tight text-emerald-300 flex flex-col gap-1"
         >
-          <div>{debugStats.fps} FPS · {debugStats.frameMs.toFixed(1)} ms</div>
-          <div className="text-slate-300">steps/f {debugStats.steps} · DPR {debugStats.dpr.toFixed(1)}</div>
+          <div className="pointer-events-none">{debugStats.fps} FPS · {debugStats.frameMs.toFixed(1)} ms</div>
+          <div className="pointer-events-none text-slate-300">steps/f {debugStats.steps} · DPR {debugStats.dpr.toFixed(1)}</div>
+          <button
+            type="button"
+            data-testid="debug-force-van-toggle"
+            onClick={() => {
+              setForceTrafficVan((prev) => {
+                const next = !prev;
+                controllerRef.current?.setForceTrafficVan(next);
+                return next;
+              });
+            }}
+            className={`mt-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide border transition cursor-pointer ${
+              forceTrafficVan
+                ? 'bg-amber-500/30 border-amber-400 text-amber-200'
+                : 'bg-slate-800/80 border-slate-600 text-slate-300 hover:border-slate-400'
+            }`}
+          >
+            force van: {forceTrafficVan ? 'ON (1.0)' : 'OFF (0.4)'}
+          </button>
+          <button
+            type="button"
+            data-testid="debug-show-anchors-toggle"
+            onClick={() => {
+              setShowAnchors((prev) => {
+                const next = !prev;
+                controllerRef.current?.setShowAnchors(next);
+                return next;
+              });
+            }}
+            className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide border transition cursor-pointer ${
+              showAnchors
+                ? 'bg-cyan-500/30 border-cyan-400 text-cyan-200'
+                : 'bg-slate-800/80 border-slate-600 text-slate-300 hover:border-slate-400'
+            }`}
+          >
+            show anchors: {showAnchors ? 'ON' : 'OFF'}
+          </button>
         </div>
       )}
 

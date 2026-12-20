@@ -25,6 +25,7 @@ export const BUST_ESCAPE_SPEED_KMH = 200;
 export const CRASH_REL_SPEED_KMH = 45;
 export const CRASH_DURATION_SEC = 2.5;
 export const WHEELIE_FLIP_ANGLE_DEG = 56;
+export const WHEELIE_FLIP_HOLD_SEC = 0.20;
 export const FIRST_SENTENCE_SEC = 120; // 2:00 first arrest
 export const REPEAT_SENTENCE_SEC = 180; // 3:00 repeat arrest in same session
 export const BAIL_COST_DA = 300; // per remaining minute (rounded up)
@@ -126,6 +127,7 @@ export function createIdleCrashState(): CrashState {
     riderSpinVel: 0,
     riderLaneVel: 0,
     riderLaneOffset: 0,
+    holdGripTimer: 0,
   };
 }
 
@@ -448,6 +450,7 @@ export function triggerPlayerCrash(
     riderSpinVel: reason === 'wheelie_flip' ? -390 : 360 * sideDir,
     riderLaneVel: -sideDir * 0.55,
     riderLaneOffset: 0,
+    holdGripTimer: reason === 'wheelie_flip' ? WHEELIE_FLIP_HOLD_SEC : 0,
   };
   state.hadCrashThisFrame = true;
   state.crashImpactXOffsetM = 0;
@@ -493,21 +496,36 @@ export function stepCrashPhysics(
     c.spinVelDeg = 0;
   }
 
-  // Detached rider tumbles, bounces & slides independently across the asphalt
-  c.riderVx = Math.max(0, (c.riderVx ?? 0) - 180 * dt);
-  c.riderOffsetX = Math.max(-180, Math.min(240, (c.riderOffsetX ?? 0) + ((c.riderVx ?? 0) - c.slideSpeedMps * 4.5) * dt));
-  c.riderLaneOffset = Math.max(-0.9, Math.min(0.9, (c.riderLaneOffset ?? 0) + (c.riderLaneVel ?? 0) * dt));
-  c.riderLaneVel = (c.riderLaneVel ?? 0) * Math.pow(0.22, dt);
-  if ((c.riderOffsetY ?? 0) > 0 || (c.riderVy ?? 0) > 0) {
-    c.riderVy = (c.riderVy ?? 0) - 540 * dt;
-    c.riderOffsetY = (c.riderOffsetY ?? 0) + (c.riderVy ?? 0) * dt;
-    if (c.riderOffsetY <= 0) {
-      c.riderOffsetY = 0;
-      c.riderVy = Math.abs(c.riderVy) > 80 ? -c.riderVy * 0.36 : 0;
+  // During wheelie_flip hold window (~0.2 s), rider stays gripping the bars before being thrown backwards
+  if ((c.holdGripTimer ?? 0) > 0) {
+    c.holdGripTimer = Math.max(0, (c.holdGripTimer ?? 0) - dt);
+    c.riderOffsetX = 0;
+    c.riderOffsetY = 0;
+    c.riderLaneOffset = 0;
+    c.riderAngleDeg = c.angleDeg;
+    if (c.holdGripTimer <= 0) {
+      // Throw rider backwards off the bike on release
+      c.riderVx = Math.max(18, c.slideSpeedMps * 1.4 - 65);
+      c.riderVy = 250;
+      c.riderSpinVel = -410;
     }
+  } else {
+    // Detached rider tumbles, bounces & slides independently across the asphalt
+    c.riderVx = Math.max(0, (c.riderVx ?? 0) - 180 * dt);
+    c.riderOffsetX = Math.max(-180, Math.min(240, (c.riderOffsetX ?? 0) + ((c.riderVx ?? 0) - c.slideSpeedMps * 4.5) * dt));
+    c.riderLaneOffset = Math.max(-0.9, Math.min(0.9, (c.riderLaneOffset ?? 0) + (c.riderLaneVel ?? 0) * dt));
+    c.riderLaneVel = (c.riderLaneVel ?? 0) * Math.pow(0.22, dt);
+    if ((c.riderOffsetY ?? 0) > 0 || (c.riderVy ?? 0) > 0) {
+      c.riderVy = (c.riderVy ?? 0) - 540 * dt;
+      c.riderOffsetY = (c.riderOffsetY ?? 0) + (c.riderVy ?? 0) * dt;
+      if (c.riderOffsetY <= 0) {
+        c.riderOffsetY = 0;
+        c.riderVy = Math.abs(c.riderVy) > 80 ? -c.riderVy * 0.36 : 0;
+      }
+    }
+    c.riderAngleDeg = (c.riderAngleDeg ?? 0) + (c.riderSpinVel ?? 0) * dt;
+    c.riderSpinVel = (c.riderSpinVel ?? 0) * Math.pow(0.28, dt);
   }
-  c.riderAngleDeg = (c.riderAngleDeg ?? 0) + (c.riderSpinVel ?? 0) * dt;
-  c.riderSpinVel = (c.riderSpinVel ?? 0) * Math.pow(0.28, dt);
 
   if (c.timer <= 0) {
     // Recover upright and keep rolling slowly (still vulnerable if police already close!)
@@ -619,6 +637,7 @@ export function applyPlayerCrash(
   crash.riderSpinVel = reason === 'wheelie_flip' ? -390 : 360 * sideDir;
   crash.riderLaneVel = -sideDir * 0.55;
   crash.riderLaneOffset = 0;
+  crash.holdGripTimer = reason === 'wheelie_flip' ? WHEELIE_FLIP_HOLD_SEC : 0;
   player.isWheelie = false;
   player.isBurnout = false;
   player.wheelieAngle = 0;
@@ -657,20 +676,33 @@ export function stepPlayerCrash(
     crash.spinVelDeg = 0;
   }
 
-  crash.riderVx = Math.max(0, (crash.riderVx ?? 0) - 180 * dt);
-  crash.riderOffsetX = Math.max(-180, Math.min(240, (crash.riderOffsetX ?? 0) + ((crash.riderVx ?? 0) - crash.slideSpeedMps * 4.5) * dt));
-  crash.riderLaneOffset = Math.max(-0.9, Math.min(0.9, (crash.riderLaneOffset ?? 0) + (crash.riderLaneVel ?? 0) * dt));
-  crash.riderLaneVel = (crash.riderLaneVel ?? 0) * Math.pow(0.22, dt);
-  if ((crash.riderOffsetY ?? 0) > 0 || (crash.riderVy ?? 0) > 0) {
-    crash.riderVy = (crash.riderVy ?? 0) - 540 * dt;
-    crash.riderOffsetY = (crash.riderOffsetY ?? 0) + (crash.riderVy ?? 0) * dt;
-    if (crash.riderOffsetY <= 0) {
-      crash.riderOffsetY = 0;
-      crash.riderVy = Math.abs(crash.riderVy) > 80 ? -crash.riderVy * 0.36 : 0;
+  if ((crash.holdGripTimer ?? 0) > 0) {
+    crash.holdGripTimer = Math.max(0, (crash.holdGripTimer ?? 0) - dt);
+    crash.riderOffsetX = 0;
+    crash.riderOffsetY = 0;
+    crash.riderLaneOffset = 0;
+    crash.riderAngleDeg = crash.angleDeg;
+    if (crash.holdGripTimer <= 0) {
+      crash.riderVx = Math.max(18, crash.slideSpeedMps * 1.4 - 65);
+      crash.riderVy = 250;
+      crash.riderSpinVel = -410;
     }
+  } else {
+    crash.riderVx = Math.max(0, (crash.riderVx ?? 0) - 180 * dt);
+    crash.riderOffsetX = Math.max(-180, Math.min(240, (crash.riderOffsetX ?? 0) + ((crash.riderVx ?? 0) - crash.slideSpeedMps * 4.5) * dt));
+    crash.riderLaneOffset = Math.max(-0.9, Math.min(0.9, (crash.riderLaneOffset ?? 0) + (crash.riderLaneVel ?? 0) * dt));
+    crash.riderLaneVel = (crash.riderLaneVel ?? 0) * Math.pow(0.22, dt);
+    if ((crash.riderOffsetY ?? 0) > 0 || (crash.riderVy ?? 0) > 0) {
+      crash.riderVy = (crash.riderVy ?? 0) - 540 * dt;
+      crash.riderOffsetY = (crash.riderOffsetY ?? 0) + (crash.riderVy ?? 0) * dt;
+      if (crash.riderOffsetY <= 0) {
+        crash.riderOffsetY = 0;
+        crash.riderVy = Math.abs(crash.riderVy) > 80 ? -crash.riderVy * 0.36 : 0;
+      }
+    }
+    crash.riderAngleDeg = (crash.riderAngleDeg ?? 0) + (crash.riderSpinVel ?? 0) * dt;
+    crash.riderSpinVel = (crash.riderSpinVel ?? 0) * Math.pow(0.28, dt);
   }
-  crash.riderAngleDeg = (crash.riderAngleDeg ?? 0) + (crash.riderSpinVel ?? 0) * dt;
-  crash.riderSpinVel = (crash.riderSpinVel ?? 0) * Math.pow(0.28, dt);
 
   if (crash.timer <= 0) {
     crash.active = false;
