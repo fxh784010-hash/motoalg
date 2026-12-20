@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -12,6 +12,7 @@ import {
   Trophy,
   Wrench,
 } from 'lucide-react';
+import { formatPrisonShort } from '../game/policeChase';
 import { radioEngine } from '../game/radio';
 import { getBikeSpec } from '../game/storage';
 import type { BikeModelId } from '../game/types';
@@ -30,6 +31,7 @@ interface TitleOverlayProps {
   muted: boolean;
   headlightOn: boolean;
   mpConnStatus: ConnectionStatus;
+  prisonRemainingSec?: number;
   onPlay: () => void;
   onBrowseShowcaseBike: (dir: -1 | 1) => void;
   onOpenGarage: () => void;
@@ -38,6 +40,7 @@ interface TitleOverlayProps {
   onToggleMute: () => void;
   onToggleHeadlight: () => void;
   onToggleFullscreen: () => void;
+  onToggleDebug?: () => void;
 }
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
@@ -51,6 +54,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   muted,
   headlightOn,
   mpConnStatus,
+  prisonRemainingSec = 0,
   onPlay,
   onBrowseShowcaseBike,
   onOpenGarage,
@@ -59,28 +63,52 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onToggleMute,
   onToggleHeadlight,
   onToggleFullscreen,
+  onToggleDebug,
 }) => {
   const [radioOpen, setRadioOpen] = useState(false);
   const [radioPlaying, setRadioPlaying] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
+  const logoTapRef = useRef<{ count: number; lastMs: number }>({ count: 0, lastMs: 0 });
 
   useEffect(() => {
     return radioEngine.subscribe((s) => setRadioPlaying(s.isPlaying));
   }, []);
 
+  const handleLogoTap = () => {
+    const now = performance.now();
+    if (now - logoTapRef.current.lastMs > 2500) {
+      logoTapRef.current.count = 0;
+    }
+    logoTapRef.current.lastMs = now;
+    logoTapRef.current.count += 1;
+    if (logoTapRef.current.count >= 5) {
+      logoTapRef.current.count = 0;
+      onToggleDebug?.();
+    }
+  };
+
   const bikeSpec = getBikeSpec(selectedBike);
+  const isInPrison = prisonRemainingSec > 0;
+  const prisonLabel = isInPrison ? `🔒 السجن ${formatPrisonShort(prisonRemainingSec)}` : '';
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-2.5 sm:p-3 lg:p-7">
       {/* Top Bar: FX MOTO ALGERIA Emblem + Top-Right Status Dot & Utilities */}
       <div className="flex items-start justify-between gap-2 lg:gap-3">
         <div className="pointer-events-auto">
-          <svg
-            viewBox="0 0 470 112"
-            className="w-[195px] md:w-[235px] lg:w-[400px] h-auto drop-shadow-[0_6px_18px_rgba(4,12,24,0.65)]"
+          <button
+            type="button"
+            onClick={handleLogoTap}
+            data-testid="fx-logo-button"
             aria-label="FX MOTO ALGERIA"
+            className="block p-0 m-0 bg-transparent border-0 cursor-pointer focus:outline-none"
           >
-            <path d="M18 12 L456 12 L438 92 L0 92 Z" fill="#0B1521" stroke="#F8FAFC" strokeWidth="2.8" />
+            <svg
+              viewBox="0 0 470 112"
+              className="w-[195px] md:w-[235px] lg:w-[400px] h-auto drop-shadow-[0_6px_18px_rgba(4,12,24,0.65)]"
+              aria-hidden="true"
+            >
+              <path d="M18 12 L456 12 L438 92 L0 92 Z" fill="#0B1521" stroke="#F8FAFC" strokeWidth="2.8" />
             <path d="M18 12 L92 12 L74 92 L0 92 Z" fill="#007A3D" />
             <path d="M412 12 L456 12 L438 92 L394 92 Z" fill="#D21034" />
             <circle cx="44" cy="52" r="16" fill="#FFFFFF" opacity="0.92" />
@@ -112,6 +140,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               ALGIERS HIGHWAY · BY FX HAMZA
             </text>
           </svg>
+          </button>
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2">
@@ -275,8 +304,17 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           <button
             type="button"
             data-start="true"
-            onClick={isSelectedBikeUnlocked ? onPlay : onOpenGarage}
-            className="group flex flex-col items-center gap-0.5 lg:gap-1 px-2 lg:px-2.5 py-0.5 lg:py-1 rounded-xl hover:bg-white/10 active:scale-95 transition cursor-pointer"
+            disabled={isInPrison}
+            onClick={() => {
+              if (isInPrison) return;
+              if (isSelectedBikeUnlocked) onPlay();
+              else onOpenGarage();
+            }}
+            className={`group flex flex-col items-center gap-0.5 lg:gap-1 px-2 lg:px-2.5 py-0.5 lg:py-1 rounded-xl transition ${
+              isInPrison
+                ? 'opacity-45 grayscale cursor-not-allowed'
+                : 'hover:bg-white/10 active:scale-95 cursor-pointer'
+            }`}
           >
             <div className="relative w-10 h-7 lg:w-14 lg:h-11 flex items-center justify-center">
               <svg viewBox="0 0 64 52" className="w-full h-full drop-shadow-[0_2px_6px_rgba(255,255,255,0.28)]">
@@ -300,6 +338,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             <span className="text-[10px] lg:text-[11px] font-display font-extrabold tracking-wider text-white leading-none">
               {isSelectedBikeUnlocked ? 'RACE' : 'UNLOCK'}
             </span>
+            {isInPrison && (
+              <span
+                dir="rtl"
+                data-testid="race-prison-lock"
+                className="text-[8px] lg:text-[9px] font-bold text-amber-300 bg-slate-900/90 border border-amber-500/40 px-1.5 py-0.5 rounded whitespace-nowrap leading-none"
+              >
+                {prisonLabel}
+              </span>
+            )}
           </button>
 
           {/* 2. GARAGE / CUSTOMIZE */}
@@ -319,8 +366,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           {/* 3. ONLINE MULTIPLAYER */}
           <button
             type="button"
-            onClick={onOpenMultiplayer}
-            className="group flex flex-col items-center gap-0.5 lg:gap-1 px-2 lg:px-2.5 py-0.5 lg:py-1 rounded-xl hover:bg-white/10 active:scale-95 transition cursor-pointer"
+            disabled={isInPrison}
+            onClick={() => {
+              if (isInPrison) return;
+              onOpenMultiplayer();
+            }}
+            className={`group flex flex-col items-center gap-0.5 lg:gap-1 px-2 lg:px-2.5 py-0.5 lg:py-1 rounded-xl transition ${
+              isInPrison
+                ? 'opacity-45 grayscale cursor-not-allowed'
+                : 'hover:bg-white/10 active:scale-95 cursor-pointer'
+            }`}
           >
             <div className="w-9 h-7 lg:w-12 lg:h-11 flex items-center justify-center text-slate-100">
               <Globe className="w-5 h-5 lg:w-7 lg:h-7 text-sky-300 group-hover:text-sky-200 transition" />
@@ -328,6 +383,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             <span className="text-[10px] lg:text-[11px] font-display font-bold tracking-wider text-slate-200 leading-none">
               ONLINE
             </span>
+            {isInPrison && (
+              <span
+                dir="rtl"
+                data-testid="online-prison-lock"
+                className="text-[8px] lg:text-[9px] font-bold text-amber-300 bg-slate-900/90 border border-amber-500/40 px-1.5 py-0.5 rounded whitespace-nowrap leading-none"
+              >
+                {prisonLabel}
+              </span>
+            )}
           </button>
 
           {/* 4. STATS / LEADERBOARD */}

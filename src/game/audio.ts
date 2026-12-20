@@ -1089,6 +1089,115 @@ class MotoAudioEngine {
       }
     }
   }
+
+  private sirenVoice: {
+    osc: OscillatorNode;
+    filter: BiquadFilterNode;
+    gain: GainNode;
+    phase: number;
+  } | null = null;
+  private sirenEnabled = true;
+
+  public isSirenEnabled(): boolean {
+    return this.sirenEnabled;
+  }
+
+  public setSirenEnabled(enabled: boolean): void {
+    this.sirenEnabled = enabled;
+    if (!enabled) {
+      this.stopSiren();
+    }
+    this.emitStatus();
+  }
+
+  public updateSiren(proximity01: number, active: boolean, dt = 0.016): void {
+    if (!active || !this.sirenEnabled || this.muted || this.enginePaused) {
+      if (this.sirenVoice && this.ctx) {
+        this.sirenVoice.gain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.06);
+      }
+      return;
+    }
+    if (!this.ctx || !this.sfxBus) return;
+    const now = this.ctx.currentTime;
+
+    if (!this.sirenVoice) {
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(660, now);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(980, now);
+      filter.Q.setValueAtTime(1.5, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(now);
+      this.sirenVoice = { osc, filter, gain, phase: 0 };
+    }
+
+    // Classic Algerian police two-tone hi-lo siren (~590Hz / ~835Hz)
+    this.sirenVoice.phase = (this.sirenVoice.phase + Math.max(0.008, dt) * 1.45) % 1;
+    const freq = this.sirenVoice.phase < 0.5 ? 610 : 845;
+    const p = Math.max(0, Math.min(1, proximity01));
+    const targetGain = 0.004 + p * p * 0.095;
+
+    this.sirenVoice.osc.frequency.setTargetAtTime(freq, now, 0.018);
+    this.sirenVoice.filter.frequency.setTargetAtTime(freq * 1.25, now, 0.03);
+    this.sirenVoice.gain.gain.setTargetAtTime(targetGain, now, 0.05);
+  }
+
+  public stopSiren(): void {
+    if (!this.sirenVoice || !this.ctx) return;
+    try {
+      this.sirenVoice.gain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.04);
+    } catch {
+      // ignore
+    }
+  }
+
+  public playCrash(): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx || !this.sfxBus) return;
+    const now = this.ctx.currentTime;
+
+    // Low chassis thud
+    const thud = this.ctx.createOscillator();
+    const thudGain = this.ctx.createGain();
+    thud.type = 'triangle';
+    thud.frequency.setValueAtTime(140, now);
+    thud.frequency.exponentialRampToValueAtTime(34, now + 0.24);
+    thudGain.gain.setValueAtTime(0.32, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    thud.connect(thudGain);
+    thudGain.connect(this.sfxBus);
+    thud.start(now);
+    thud.stop(now + 0.28);
+
+    // Metallic scrape / sparks noise burst
+    const len = Math.floor(this.ctx.sampleRate * 0.42);
+    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 1.4);
+    }
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1850, now);
+    filter.Q.setValueAtTime(0.9, now);
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.24, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+    noise.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(this.sfxBus);
+    noise.start(now);
+    noise.stop(now + 0.42);
+  }
 }
 
 export const audioEngine = new MotoAudioEngine();

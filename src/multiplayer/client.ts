@@ -152,10 +152,12 @@ export class MultiplayerClient {
   private lastSentMotion: CompactClientMotionState | null = null;
   private lastSentTimeMs = 0;
   private finishClaimSent = false;
+  private arrestedFlag = false;
 
   private listeners = new Set<StateListener>();
   private raceStartListeners = new Set<RaceStartCallback>();
   private raceResultsListeners = new Set<RaceResultsCallback>();
+  private playerArrestedListeners = new Set<(payload: { playerId: string; nickname: string }) => void>();
 
   public subscribe(listener: StateListener): () => void {
     this.listeners.add(listener);
@@ -176,6 +178,15 @@ export class MultiplayerClient {
     this.raceResultsListeners.add(cb);
     return () => {
       this.raceResultsListeners.delete(cb);
+    };
+  }
+
+  public onPlayerArrested(
+    cb: (payload: { playerId: string; nickname: string }) => void
+  ): () => void {
+    this.playerArrestedListeners.add(cb);
+    return () => {
+      this.playerArrestedListeners.delete(cb);
     };
   }
 
@@ -348,6 +359,7 @@ export class MultiplayerClient {
       this.lastSentMotion = null;
       this.lastSentTimeMs = 0;
       this.finishClaimSent = false;
+      this.arrestedFlag = false;
       this.interpolator.clear();
       for (const p of payload.players) {
         if (p.playerId !== this.identity.playerId) {
@@ -379,6 +391,14 @@ export class MultiplayerClient {
       this.emit();
       for (const cb of this.raceResultsListeners) {
         cb(payload);
+      }
+    });
+
+    socket.on(MP_EVENTS.PLAYER_ARRESTED, (payload: { playerId: string; nickname: string }) => {
+      if (payload?.playerId && payload.playerId !== this.identity.playerId) {
+        for (const cb of this.playerArrestedListeners) {
+          cb(payload);
+        }
       }
     });
   }
@@ -503,12 +523,23 @@ export class MultiplayerClient {
   ): void {
     if (!this.socket?.connected || !this.room || this.room.phase !== 'racing') return;
     const nowMs = Date.now();
-    const packed = packMotionState(player, throttle, brakePressure, nowMs);
+    const packed = packMotionState(player, throttle, brakePressure, nowMs, this.arrestedFlag);
     if (shouldSendMotionUpdate(this.lastSentMotion, packed, nowMs, this.lastSentTimeMs)) {
       this.lastSentMotion = packed;
       this.lastSentTimeMs = nowMs;
       this.socket.emit(MP_EVENTS.RACE_STATE, packed);
     }
+  }
+
+  public notifyArrested(player: PlayerRaceState): void {
+    this.arrestedFlag = true;
+    if (!this.socket?.connected || !this.room) return;
+    const packed = packMotionState(player, 0, 1, Date.now(), true);
+    this.socket.emit(MP_EVENTS.RACE_STATE, packed);
+    this.socket.emit(MP_EVENTS.PLAYER_ARRESTED, {
+      playerId: this.identity.playerId,
+      nickname: this.identity.nickname,
+    });
   }
 
   public notifyFinish(timeSec: number, topSpeedKmh: number, wheelieScore: number): void {

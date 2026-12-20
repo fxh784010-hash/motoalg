@@ -2,6 +2,7 @@ import type { BikeModelId, PlayerRaceState, RiderStyleId } from '../game/types';
 import {
   type CompactClientMotionState,
   type CompactServerRacerState,
+  MOTION_FLAG_ARRESTED,
   MOTION_FLAG_BRAKING,
   MOTION_FLAG_BURNOUT,
   MOTION_FLAG_FINISHED,
@@ -28,13 +29,15 @@ export function packMotionState(
   player: PlayerRaceState,
   throttle: number,
   brakePressure: number,
-  nowMs: number
+  nowMs: number,
+  arrested = false
 ): CompactClientMotionState {
   let flags = 0;
   if (player.isWheelie) flags |= MOTION_FLAG_WHEELIE;
   if (player.isBraking) flags |= MOTION_FLAG_BRAKING;
   if (player.distanceM >= MP_RACE_LENGTH_M) flags |= MOTION_FLAG_FINISHED;
   if (player.isBurnout) flags |= MOTION_FLAG_BURNOUT;
+  if (arrested) flags |= MOTION_FLAG_ARRESTED;
 
   return {
     d: q2(Math.max(0, player.distanceM)),
@@ -81,6 +84,7 @@ export interface DecodedRemoteRacer {
   isBraking: boolean;
   isBurnout: boolean;
   finished: boolean;
+  arrested: boolean;
   wheelSpinRad: number;
   rearWheelSpinRad: number;
 }
@@ -215,6 +219,7 @@ export class RemoteSyncInterpolator {
           isBraking: Boolean(s.f & MOTION_FLAG_BRAKING),
           isBurnout: Boolean(s.f & MOTION_FLAG_BURNOUT),
           finished: Boolean(s.f & MOTION_FLAG_FINISHED),
+          arrested: Boolean(s.f & MOTION_FLAG_ARRESTED),
         };
       } else {
         const latest = samples[samples.length - 1];
@@ -244,6 +249,7 @@ export class RemoteSyncInterpolator {
             isBraking: Boolean(s.f & MOTION_FLAG_BRAKING),
             isBurnout: Boolean(s.f & MOTION_FLAG_BURNOUT),
             finished: Boolean(s.f & MOTION_FLAG_FINISHED),
+            arrested: Boolean(s.f & MOTION_FLAG_ARRESTED),
           };
         } else {
           // Find bracketing pair [s0, s1] around renderTimeMs
@@ -277,6 +283,7 @@ export class RemoteSyncInterpolator {
             isBraking: Boolean(flags & MOTION_FLAG_BRAKING),
             isBurnout: Boolean(flags & MOTION_FLAG_BURNOUT),
             finished: Boolean(flags & MOTION_FLAG_FINISHED),
+            arrested: Boolean(flags & MOTION_FLAG_ARRESTED),
           };
         }
       }

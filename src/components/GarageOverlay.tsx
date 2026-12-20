@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { computeBikeStats } from '../game/physics';
+import { formatPrisonShort } from '../game/policeChase';
 import {
   BIKE_MODELS,
   getBikeSpec,
@@ -32,6 +33,7 @@ interface GarageOverlayProps {
   saveData: GarageSaveData;
   viewingBike: BikeModelId;
   mpConnStatus: ConnectionStatus;
+  prisonRemainingSec?: number;
   onBrowseBike: (id: BikeModelId) => void;
   onUnlockOrSelectBike: (id: BikeModelId) => void;
   onSelectRider: (style: RiderStyleId) => void;
@@ -54,6 +56,7 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
   saveData,
   viewingBike,
   mpConnStatus,
+  prisonRemainingSec = 0,
   onBrowseBike,
   onUnlockOrSelectBike,
   onSelectRider,
@@ -69,6 +72,7 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
   const unlocked = saveData.unlockedBikes.includes(viewingBike);
   const selected = saveData.selectedBike === viewingBike;
   const canAffordUnlock = saveData.dinars >= spec.unlockCost;
+  const isInPrison = prisonRemainingSec > 0;
 
   const currentIdx = BIKE_MODELS.findIndex((b) => b.id === viewingBike);
   const prevBike = BIKE_MODELS[(currentIdx - 1 + BIKE_MODELS.length) % BIKE_MODELS.length];
@@ -296,24 +300,39 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
           <button
             type="button"
             data-start="true"
-            onClick={onStartRace}
-            className="px-2.5 lg:px-4 py-1 lg:py-1.5 rounded-lg bg-[#007A3D] hover:bg-[#008F48] border border-white/80 text-white flex items-center gap-1.5 lg:gap-2 transition cursor-pointer whitespace-nowrap"
+            disabled={isInPrison}
+            onClick={() => {
+              if (!isInPrison) onStartRace();
+            }}
+            className={`px-2.5 lg:px-4 py-1 lg:py-1.5 rounded-lg border flex items-center gap-1.5 lg:gap-2 transition whitespace-nowrap ${
+              isInPrison
+                ? 'bg-slate-800/80 border-amber-500/50 text-amber-300 cursor-not-allowed opacity-85'
+                : 'bg-[#007A3D] hover:bg-[#008F48] border-white/80 text-white cursor-pointer'
+            }`}
           >
-            <svg viewBox="0 0 46 34" className="w-5 h-4 lg:w-7 lg:h-5 shrink-0" aria-hidden="true">
-              <circle cx="11" cy="25" r="5.5" fill="none" stroke="#FFFFFF" strokeWidth="2.5" />
-              <circle cx="35" cy="25" r="5.5" fill="none" stroke="#FFFFFF" strokeWidth="2.5" />
-              <path
-                d="M11 25 L20 14 L30 14 L35 25 M27 14 L31 6"
-                fill="none"
-                stroke="#FFFFFF"
-                strokeWidth="3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span className="font-display font-extrabold italic text-sm lg:text-xl tracking-wider leading-none">
-              PLAY
-            </span>
+            {isInPrison ? (
+              <span dir="rtl" className="text-xs lg:text-sm font-bold leading-none">
+                🔒 السجن {formatPrisonShort(prisonRemainingSec)}
+              </span>
+            ) : (
+              <>
+                <svg viewBox="0 0 46 34" className="w-5 h-4 lg:w-7 lg:h-5 shrink-0" aria-hidden="true">
+                  <circle cx="11" cy="25" r="5.5" fill="none" stroke="#FFFFFF" strokeWidth="2.5" />
+                  <circle cx="35" cy="25" r="5.5" fill="none" stroke="#FFFFFF" strokeWidth="2.5" />
+                  <path
+                    d="M11 25 L20 14 L30 14 L35 25 M27 14 L31 6"
+                    fill="none"
+                    stroke="#FFFFFF"
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <span className="font-display font-extrabold italic text-sm lg:text-xl tracking-wider leading-none">
+                  PLAY
+                </span>
+              </>
+            )}
           </button>
 
           <button

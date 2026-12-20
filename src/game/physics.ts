@@ -10,6 +10,13 @@ import type {
 
 export const RACE_LENGTH_M = 3000;
 export const HIGHWAY_LANES = 4;
+export const WHEELIE_BALANCE_MIN_DEG = 26;
+export const WHEELIE_BALANCE_MAX_DEG = 44;
+
+export function computeLaneDepthScale(lanePos: number): number {
+  const t = Math.max(0, Math.min(1, lanePos / (HIGHWAY_LANES - 1)));
+  return 0.90 + t * 0.10;
+}
 
 export function computeBikeStats(bikeId: BikeModelId, upgrades: Partial<UpgradeLevels>): BikeStats {
   const spec = getBikeSpec(bikeId);
@@ -46,6 +53,11 @@ export function createInitialPlayerRaceState(): PlayerRaceState {
     leanPitch: 0,
     suspensionOffset: 0,
     suspensionVel: 0,
+    wheelieVelDeg: 0,
+    riderLeanDeg: 0,
+    riderLeanVel: 0,
+    laneRollDeg: 0,
+    inWheelieBalanceZone: false,
     wheelSpinRad: 0,
     rearWheelSpinRad: 0,
     isWheelie: false,
@@ -66,7 +78,8 @@ export function stepPlayerRacePhysics(
   player: PlayerRaceState,
   input: InputState,
   stats: BikeStats,
-  rawDt: number
+  rawDt: number,
+  allowWheelieOverflip = false
 ): void {
   const dt = Math.min(Math.max(rawDt, 0), 0.05);
   if (dt <= 0) return;
@@ -178,43 +191,106 @@ export function stepPlayerRacePhysics(
     player.laneVel = Math.min(0, player.laneVel);
   }
 
-  // 3. Dedicated Wheelie control (smooth rise, natural touchdown)
+  // 3. Physical Wheelie spring + angular velocity model around REAR wheel contact point
   const canWheelie = input.wheelieHeld && player.speedKmh >= 22 && rawBrake < 0.05;
   const prevAngle = player.wheelieAngle;
+  let wheelieVel = player.wheelieVelDeg ?? 0;
 
   if (canWheelie) {
-    const targetAngle = stats.wheelieMaxAngle - 4;
-    player.wheelieAngle += (targetAngle - player.wheelieAngle) * Math.min(1, (stats.wheelieRiseRate / 10) * dt);
     player.wheelieTimer += dt;
+    if (allowWheelieOverflip) {
+      // Smooth spring torque lifts front wheel into balance zone (26°–44°), then gradually tips backward if held too long
+      const targetAngle = player.wheelieAngle < 38 ? 42 : 66;
+      const springK = player.wheelieAngle < 36 ? 26 : 11;
+      const damp = player.wheelieAngle < 36 ? 7.2 : 5.4;
+      const accelTorque = (targetAngle - player.wheelieAngle) * springK + (stats.wheelieRiseRate - 48) * 1.4;
+      wheelieVel += (accelTorque - damp * wheelieVel) * dt;
+      player.wheelieAngle = Math.max(0, Math.min(64, player.wheelieAngle + wheelieVel * dt));
+    } else {
+      const targetAngle = stats.wheelieMaxAngle - 4;
+      const accelTorque = (targetAngle - player.wheelieAngle) * 28;
+      wheelieVel += (accelTorque - 7.8 * wheelieVel) * dt;
+      player.wheelieAngle = Math.max(0, Math.min(stats.wheelieMaxAngle + 2, player.wheelieAngle + wheelieVel * dt));
+    }
+
     if (player.wheelieAngle >= 14) {
       player.isWheelie = true;
-      player.wheelieScore += Math.max(15, player.speedKmh * 0.45) * dt;
+      const inBalance =
+        player.wheelieAngle >= WHEELIE_BALANCE_MIN_DEG &&
+        player.wheelieAngle <= WHEELIE_BALANCE_MAX_DEG;
+      player.inWheelieBalanceZone = inBalance;
+      const balanceMult = inBalance ? 1.35 : 1.0;
+      player.wheelieScore += Math.max(15, player.speedKmh * 0.45) * balanceMult * dt;
     } else {
       player.isWheelie = false;
+      player.inWheelieBalanceZone = false;
     }
   } else {
     player.isWheelie = false;
-    if (player.wheelieAngle > 0) {
-      const dropSpeed = Math.max(38, player.wheelieAngle * 4.2);
-      player.wheelieAngle = Math.max(0, player.wheelieAngle - dropSpeed * dt);
-      if (prevAngle > 2.5 && player.wheelieAngle <= 2.5) {
-        player.justTouchedDownStrength = 0.55;
-        player.suspensionVel += 95;
+    player.inWheelieBalanceZone = false;
+    if (player.wheelieAngle > 0 || Math.abs(wheelieVel) > 0.1) {
+      // Gravity pulls front wheel back down onto asphalt with a physical bounce instead of a snap
+      const gravityTorque = -165 - player.wheelieAngle * 5.2;
+      wheelieVel += (gravityTorque - 3.6 * wheelieVel) * dt;
+      player.wheelieAngle += wheelieVel * dt;
+      if (player.wheelieAngle <= 0) {
+        const impactVel = Math.abs(wheelieVel);
+        player.wheelieAngle = 0;
+        if (prevAngle > 0.2 && impactVel > 28) {
+          player.justTouchedDownStrength = Math.min(1, 0.35 + impactVel / 220);
+          player.suspensionVel += Math.min(155, 65 + impactVel * 0.42);
+        }
+        wheelieVel = impactVel > 45 ? impactVel * 0.14 : 0;
       }
+    } else {
+      wheelieVel = 0;
     }
   }
+  player.wheelieVelDeg = wheelieVel;
 
-  // 4. Acceleration squat / Brake fork dive & spring-damper suspension
+  // 4. Acceleration squat / Brake fork dive, road bumps & spring-damper suspension
   let targetPitch = 0;
   if (player.isBurnout) targetPitch = -2.4 * player.burnoutIntensity;
-  else if (rawBrake > 0.05 && player.speedMps > 2) targetPitch = -5.2 * Math.max(0.35, player.brakeRamp);
-  else if (rawThrottle > 0.05 && !canWheelie) targetPitch = 2.8 * player.throttleRamp;
-  player.leanPitch += (targetPitch - player.leanPitch) * Math.min(1, 10 * dt);
+  else if (rawBrake > 0.05 && player.speedMps > 2) targetPitch = -5.8 * Math.max(0.35, player.brakeRamp);
+  else if (rawThrottle > 0.05 && !canWheelie) targetPitch = 3.2 * player.throttleRamp;
+  player.leanPitch += (targetPitch - player.leanPitch) * Math.min(1, 11 * dt);
+
+  // Subtle lane-change roll/bank (few degrees into turn)
+  const targetRoll = Math.max(-7.5, Math.min(7.5, player.laneVel * 1.45));
+  const curRoll = player.laneRollDeg ?? 0;
+  player.laneRollDeg = curRoll + (targetRoll - curRoll) * Math.min(1, 12 * dt);
+
+  // Delayed spring for rider torso lean (forward on accel, back on braking)
+  const targetRiderLean =
+    player.isBurnout
+      ? -6
+      : rawThrottle > 0.05
+        ? 9.5 * player.throttleRamp
+        : rawBrake > 0.05 && player.speedMps > 2
+          ? -10.5 * player.brakeRamp
+          : player.wheelieAngle * 0.18;
+  const rLean = player.riderLeanDeg ?? 0;
+  let rVel = player.riderLeanVel ?? 0;
+  rVel += ((targetRiderLean - rLean) * 78 - 11.5 * rVel) * dt;
+  player.riderLeanVel = rVel;
+  player.riderLeanDeg = Math.max(-16, Math.min(16, rLean + rVel * dt));
 
   const springForce = -stats.suspensionStiffness * player.suspensionOffset;
   const dampForce = -stats.suspensionDamp * player.suspensionVel;
   const burnoutVib = player.isBurnout ? Math.sin(player.rearWheelSpinRad * 1.7) * 35 : 0;
-  player.suspensionVel += (springForce + dampForce + burnoutVib) * dt;
+  // Deterministic subtle asphalt bump impulses proportional to ground speed
+  const speedRatio = Math.min(1, player.speedMps / Math.max(1, stats.maxSpeedMps));
+  const bumpWave =
+    (Math.sin(player.distanceM * 1.35) * 0.55 + Math.sin(player.distanceM * 3.17) * 0.45) *
+    28 *
+    speedRatio;
+  // Fork compression impulse when braking hard / rear squat when accelerating hard
+  const loadTransfer = player.isBraking && player.speedMps > 2
+    ? 48 * player.brakeRamp
+    : rawThrottle > 0.15 && !canWheelie
+      ? -24 * player.throttleRamp
+      : 0;
+  player.suspensionVel += (springForce + dampForce + burnoutVib + bumpWave + loadTransfer) * dt;
   player.suspensionOffset += player.suspensionVel * dt;
   player.suspensionOffset = Math.max(-6, Math.min(10, player.suspensionOffset));
 }
@@ -240,12 +316,21 @@ export function createAiRacers(playerBikeId: BikeModelId): AiRacer[] {
     riderStyle: r.riderStyle,
     distanceM: 4 + idx * 4.5,
     lanePos: startLanes[idx],
+    laneVel: 0,
     targetLane: startLanes[idx],
     speedMps: 9.5,
     basePaceMps: r.paceKmh / 3.6,
     laneDecisionTimer: 1.5 + idx * 0.9,
     wheelieTimer: idx === 0 ? 2.2 : 4.5,
     wheelieAngle: 0,
+    wheelieVelDeg: 0,
+    leanPitch: 0,
+    suspensionOffset: 0,
+    suspensionVel: 0,
+    riderLeanDeg: 0,
+    laneRollDeg: 0,
+    wheelRadiusM: getBikeSpec(r.bikeId).wheelRadiusM,
+    paceWavePhase: idx * 2.1,
     wheelSpinRad: 0,
     suspensionPhase: idx * 1.3,
   }));
@@ -260,29 +345,82 @@ export function stepAiRacers(
   if (dt <= 0) return;
 
   for (const r of racers) {
-    // Competitive pack pacing keeps rivals visible and thrilling across the 4-lane highway
+    if (r.crashed) {
+      r.crashTimer = Math.max(0, (r.crashTimer ?? 0) - dt);
+      r.crashSlideMps = Math.max(0, (r.crashSlideMps ?? 0) - 14 * dt);
+      r.distanceM += (r.crashSlideMps ?? 0) * dt;
+      r.lanePos = Math.max(0, Math.min(HIGHWAY_LANES - 1, r.lanePos + (r.crashLaneVel ?? 0) * dt));
+      r.crashLaneVel = (r.crashLaneVel ?? 0) * Math.pow(0.2, dt);
+
+      if ((r.crashHeightPx ?? 0) > 0 || (r.crashVelY ?? 0) > 0) {
+        r.crashVelY = (r.crashVelY ?? 0) - 420 * dt;
+        r.crashHeightPx = (r.crashHeightPx ?? 0) + (r.crashVelY ?? 0) * dt;
+        if ((r.crashHeightPx ?? 0) <= 0) {
+          r.crashHeightPx = 0;
+          r.crashVelY = Math.abs(r.crashVelY ?? 0) > 65 ? -(r.crashVelY ?? 0) * 0.35 : 0;
+        }
+      }
+      if (Math.abs(r.crashAngleDeg ?? 0) < 88) {
+        r.crashAngleDeg = (r.crashAngleDeg ?? 0) + (r.crashSpinVel ?? 0) * dt;
+        r.crashSpinVel = (r.crashSpinVel ?? 0) * Math.pow(0.25, dt);
+        if (Math.abs(r.crashAngleDeg ?? 0) >= 82 && (r.crashHeightPx ?? 0) <= 2) {
+          r.crashAngleDeg = Math.sign(r.crashAngleDeg || 1) * 86;
+          r.crashSpinVel = 0;
+        }
+      }
+      if ((r.crashTimer ?? 0) <= 0) {
+        r.crashed = false;
+        r.crashAngleDeg = 0;
+        r.crashHeightPx = 0;
+        r.crashVelY = 0;
+        r.crashSpinVel = 0;
+        r.speedMps = Math.max(6, r.crashSlideMps ?? 6);
+      }
+      continue;
+    }
+
+    // Competitive pack pacing with organic speed wave variation so rivals do not feel scripted
     const gap = player.distanceM - r.distanceM;
     const rubberBand = gap >= 0
       ? Math.min(7.5, gap * 0.14)
       : Math.max(-11.5, gap * 0.22);
-    const targetSpeed = Math.max(18, r.basePaceMps + rubberBand);
+    const wavePhase = (r.paceWavePhase ?? r.id * 1.7) + dt * (0.45 + (r.id % 3) * 0.14);
+    r.paceWavePhase = wavePhase;
+    const paceWave = Math.sin(wavePhase) * 2.2 + Math.cos(wavePhase * 0.47) * 1.1;
+    const targetSpeed = Math.max(18, r.basePaceMps + rubberBand + paceWave);
 
+    const prevSpeed = r.speedMps;
     if (r.speedMps < targetSpeed) {
       r.speedMps = Math.min(targetSpeed, r.speedMps + 13.5 * dt);
     } else {
       r.speedMps = Math.max(targetSpeed, r.speedMps - 14 * dt);
     }
+    const accelMps2 = (r.speedMps - prevSpeed) / Math.max(0.0001, dt);
 
     r.distanceM += r.speedMps * dt;
-    r.wheelSpinRad = (r.wheelSpinRad + (r.speedMps / 0.25) * dt) % (Math.PI * 2);
-    r.suspensionPhase += dt * 7;
+    const wheelR = r.wheelRadiusM ?? 0.25;
+    r.wheelSpinRad = (r.wheelSpinRad + (r.speedMps / wheelR) * dt) % (Math.PI * 2);
+    r.suspensionPhase += dt * (4.5 + Math.min(8, r.speedMps * 0.16));
 
-    // Gentle lane changes to race cleanly without crowding player
+    // Spring-damper suspension & squat/dive matching player physics
+    const bumpWave = (Math.sin(r.distanceM * 1.41 + r.id) * 0.6 + Math.sin(r.distanceM * 3.1) * 0.4) * 22;
+    let suspOff = r.suspensionOffset ?? 0;
+    let suspVel = r.suspensionVel ?? 0;
+    suspVel += (-185 * suspOff - 16 * suspVel + bumpWave - accelMps2 * 1.5) * dt;
+    suspOff = Math.max(-5, Math.min(8, suspOff + suspVel * dt));
+    r.suspensionOffset = suspOff;
+    r.suspensionVel = suspVel;
+
+    const targetLeanPitch = Math.max(-4.5, Math.min(3.0, accelMps2 * 0.22));
+    r.leanPitch = (r.leanPitch ?? 0) + (targetLeanPitch - (r.leanPitch ?? 0)) * Math.min(1, 8 * dt);
+    const targetRiderLean = Math.max(-8, Math.min(8, accelMps2 * 0.55 + r.wheelieAngle * 0.15));
+    r.riderLeanDeg = (r.riderLeanDeg ?? 0) + (targetRiderLean - (r.riderLeanDeg ?? 0)) * Math.min(1, 6 * dt);
+
+    // Gentle lane changes with organic micro-drift to race cleanly without crowding player
     r.laneDecisionTimer -= dt;
     if (r.laneDecisionTimer <= 0) {
-      r.laneDecisionTimer = 2.4 + (r.id % 3) * 0.8;
+      r.laneDecisionTimer = 2.1 + (r.id % 3) * 0.85 + (Math.sin(wavePhase * 1.3) * 0.5 + 0.5) * 0.9;
       const candidate = (Math.round(r.lanePos) + (r.id % 2 === 0 ? 1 : -1) + HIGHWAY_LANES) % HIGHWAY_LANES;
-      // Avoid steering directly into the player's current lane if close longitudinally
       if (Math.abs(r.distanceM - player.distanceM) < 8 && Math.abs(candidate - player.lanePos) < 0.7) {
         r.targetLane = (candidate + 1) % HIGHWAY_LANES;
       } else {
@@ -290,22 +428,30 @@ export function stepAiRacers(
       }
     }
 
-    r.lanePos += (r.targetLane - r.lanePos) * Math.min(1, 2.2 * dt);
+    const driftLane = Math.max(0, Math.min(HIGHWAY_LANES - 1, r.targetLane + Math.sin(wavePhase * 0.8) * 0.08));
+    const desiredLaneVel = (driftLane - r.lanePos) * 3.0;
+    const laneVel = (r.laneVel ?? 0) + (desiredLaneVel - (r.laneVel ?? 0)) * Math.min(1, 8 * dt);
+    r.laneVel = laneVel;
+    r.lanePos = Math.max(0, Math.min(HIGHWAY_LANES - 1, r.lanePos + laneVel * dt));
+    const targetRoll = Math.max(-6.5, Math.min(6.5, laneVel * 1.4));
+    r.laneRollDeg = (r.laneRollDeg ?? 0) + (targetRoll - (r.laneRollDeg ?? 0)) * Math.min(1, 10 * dt);
 
-    // Occasional brief celebratory wheelie by AI riders
+    // Occasional physical wheelie by AI riders (spring damped around rear wheel)
     r.wheelieTimer -= dt;
     if (r.wheelieTimer <= 0) {
       r.wheelieTimer = 5.5 + r.id * 1.4;
     }
     const aiDoingWheelie = r.wheelieTimer > 4.2 && r.speedMps > 25;
     const desiredAiWheelie = aiDoingWheelie ? 24 : 0;
-    r.wheelieAngle += (desiredAiWheelie - r.wheelieAngle) * Math.min(1, 6 * dt);
+    let wVel = r.wheelieVelDeg ?? 0;
+    wVel += ((desiredAiWheelie - r.wheelieAngle) * 24 - 6.8 * wVel) * dt;
+    r.wheelieVelDeg = wVel;
+    r.wheelieAngle = Math.max(0, r.wheelieAngle + wVel * dt);
 
     // Gentle longitudinal bump separation if player clips right behind an AI bike in the same lane
     const distDiff = Math.abs(r.distanceM - player.distanceM);
     const laneDiff = Math.abs(r.lanePos - player.lanePos);
     if (distDiff < 2.2 && laneDiff < 0.45) {
-      // Softly nudge AI bike slightly away laterally or match pace without crashing
       if (r.lanePos >= player.lanePos && r.lanePos < HIGHWAY_LANES - 1) {
         r.targetLane = Math.min(HIGHWAY_LANES - 1, Math.round(r.lanePos) + 1);
       } else if (r.lanePos > 0) {

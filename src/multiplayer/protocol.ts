@@ -28,6 +28,7 @@ export const MP_EVENTS = {
   RACE_START: 'race:start',
   RACE_SNAPSHOT: 'race:snapshot',
   RACE_RESULTS: 'race:results',
+  PLAYER_ARRESTED: 'race:player_arrested',
 } as const;
 
 export type MatchSize = 2 | 4;
@@ -69,6 +70,7 @@ export const MOTION_FLAG_WHEELIE = 1 << 0;
 export const MOTION_FLAG_BRAKING = 1 << 1;
 export const MOTION_FLAG_FINISHED = 1 << 2;
 export const MOTION_FLAG_BURNOUT = 1 << 3;
+export const MOTION_FLAG_ARRESTED = 1 << 4;
 
 /**
  * Compact movement state sent from client -> server at ~20 Hz.

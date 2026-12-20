@@ -3,27 +3,34 @@ import { AudioSettingsModal } from './components/AudioSettingsModal';
 import { GarageOverlay } from './components/GarageOverlay';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
+import { PrisonScreen } from './components/PrisonScreen';
 import { RaceHud } from './components/RaceHud';
 import { StatusModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { audioEngine } from './game/audio';
 import { FxMotoPhaserController } from './game/PhaserGame';
 import { RACE_LENGTH_M } from './game/physics';
+import { getSentenceSeconds } from './game/policeChase';
 import {
   BIKE_MODELS,
+  clearPrisonState,
   getBikeSpec,
   getUpgradeCost,
+  loadPrisonState,
   loadSaveData,
+  persistPrisonState,
   persistSaveData,
 } from './game/storage';
 import { multiplayerClient, type ConnectionStatus } from './multiplayer/client';
 import type {
   AudioVolumeSettings,
   BikeModelId,
+  ChaseRunSummary,
   GameScreenState,
   GarageSaveData,
   HudSnapshot,
   InputState,
+  PersistedPrisonState,
   RiderStyleId,
   RunSummary,
   UpgradeLevels,
@@ -53,14 +60,32 @@ export default function App() {
   const [viewingBike, setViewingBike] = useState<BikeModelId>(() => loadSaveData().selectedBike);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
+  const [chaseSummary, setChaseSummary] = useState<ChaseRunSummary | null>(
+    () => loadPrisonState()?.summary ?? null
+  );
+  const [prisonState, setPrisonState] = useState<PersistedPrisonState | null>(() =>
+    loadPrisonState()
+  );
+  const [prisonRemainingSec, setPrisonRemainingSec] = useState<number>(() => {
+    const p = loadPrisonState();
+    return p ? Math.max(0, (p.releaseAtMs - Date.now()) / 1000) : 0;
+  });
+  const [timesArrested, setTimesArrested] = useState(() => loadPrisonState()?.timesArrested ?? 0);
   const [audioModalOpen, setAudioModalOpen] = useState(false);
   const [mpModalOpen, setMpModalOpen] = useState(false);
   const [isMultiplayerRace, setIsMultiplayerRace] = useState(false);
   const [headlightOn, setHeadlightOn] = useState(true);
+  const [debugOverlayOpen, setDebugOverlayOpen] = useState(false);
+  const [debugStats, setDebugStats] = useState({ fps: 60, frameMs: 16.6, steps: 2, dpr: 1 });
   const [mpConnStatus, setMpConnStatus] = useState<ConnectionStatus>(
     () => multiplayerClient.getState().status
   );
+  const [isPortrait, setIsPortrait] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false
+  );
 
+  const isPortraitRef = useRef(isPortrait);
+  isPortraitRef.current = isPortrait;
   const resumeAfterAudioRef = useRef(false);
   const screenRef = useRef(screen);
   screenRef.current = screen;
@@ -68,13 +93,67 @@ export default function App() {
   saveRef.current = saveData;
   const isMpRaceRef = useRef(isMultiplayerRace);
   isMpRaceRef.current = isMultiplayerRace;
+  const timesArrestedRef = useRef(timesArrested);
+  timesArrestedRef.current = timesArrested;
+  const prisonRemainingRef = useRef(prisonRemainingSec);
+  prisonRemainingRef.current = prisonRemainingSec;
 
   useEffect(() => {
     const bodyState = screen === 'victory' ? 'gameover' : screen;
     document.body.dataset.state = bodyState;
   }, [screen]);
 
+  // Keep prison remaining countdown synced with persisted releaseAtMs across screens
+  useEffect(() => {
+    if (!prisonState) {
+      setPrisonRemainingSec(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, (prisonState.releaseAtMs - Date.now()) / 1000);
+      setPrisonRemainingSec(left);
+      if (left <= 0) {
+        clearPrisonState();
+        setPrisonState(null);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [prisonState]);
+
+  // Poll FPS / frame-time stats only while the hidden debug overlay is toggled ON
+  useEffect(() => {
+    if (!debugOverlayOpen) return;
+    const poll = () => {
+      const s = controllerRef.current?.getDebugStats();
+      if (s) setDebugStats(s);
+    };
+    poll();
+    const timer = window.setInterval(poll, 250);
+    return () => window.clearInterval(timer);
+  }, [debugOverlayOpen]);
+
+  // Detect portrait orientation, auto-pause game & auto-resume when rotated back to landscape
+  useEffect(() => {
+    const syncOrientation = () => {
+      const portrait = window.innerHeight > window.innerWidth;
+      setIsPortrait(portrait);
+      controllerRef.current?.setOrientationPaused(portrait);
+    };
+    syncOrientation();
+    window.addEventListener('resize', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
+    window.visualViewport?.addEventListener('resize', syncOrientation);
+    return () => {
+      window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
+      window.visualViewport?.removeEventListener('resize', syncOrientation);
+    };
+  }, []);
+
   const startRace = useCallback(() => {
+    if (isPortraitRef.current || prisonRemainingRef.current > 0) return;
     const ctrl = controllerRef.current;
     if (!ctrl) return;
     const active = document.activeElement as HTMLElement | null;
@@ -86,9 +165,64 @@ export default function App() {
       setIsMultiplayerRace(false);
     }
     setRunSummary(null);
+    setChaseSummary(null);
     setHud(INITIAL_HUD);
     setScreen('playing');
-    ctrl.startRace(selectedBike, selectedRider, upgrades[selectedBike]);
+    ctrl.startRace(selectedBike, selectedRider, upgrades[selectedBike], timesArrestedRef.current);
+  }, []);
+
+  const handleArrested = useCallback((summary: ChaseRunSummary) => {
+    const nextArrests = Math.max(1, summary.timesArrested);
+    const sentenceSec = getSentenceSeconds(nextArrests);
+    const nextPrison: PersistedPrisonState = {
+      releaseAtMs: Date.now() + sentenceSec * 1000,
+      timesArrested: nextArrests,
+      summary: { ...summary, timesArrested: nextArrests },
+    };
+    persistPrisonState(nextPrison);
+    setPrisonState(nextPrison);
+    setPrisonRemainingSec(sentenceSec);
+    setTimesArrested(nextArrests);
+    setChaseSummary(nextPrison.summary);
+    if (isMpRaceRef.current) {
+      multiplayerClient.leaveRoom();
+      setIsMultiplayerRace(false);
+    }
+    setScreen('prison');
+  }, []);
+
+  const handlePrisonRelease = useCallback(() => {
+    audioEngine.playClick();
+    clearPrisonState();
+    setPrisonState(null);
+    setPrisonRemainingSec(0);
+    const s = saveRef.current;
+    setViewingBike(s.selectedBike);
+    controllerRef.current?.enterShowcase(s.selectedBike, s.selectedRider);
+    setScreen('title');
+  }, []);
+
+  const handlePayBail = useCallback((costDa: number) => {
+    audioEngine.playClick();
+    if (costDa <= 0 || saveRef.current.dinars < costDa) return;
+    const updated: GarageSaveData = {
+      ...saveRef.current,
+      dinars: saveRef.current.dinars - costDa,
+    };
+    persistSaveData(updated);
+    setSaveData(updated);
+    clearPrisonState();
+    setPrisonState(null);
+    setPrisonRemainingSec(0);
+    setViewingBike(updated.selectedBike);
+    controllerRef.current?.enterShowcase(updated.selectedBike, updated.selectedRider);
+    setScreen('title');
+  }, []);
+
+  const handleToggleSiren = useCallback(() => {
+    audioEngine.playClick();
+    const next = !audioEngine.isSirenEnabled();
+    controllerRef.current?.setSirenEnabled(next);
   }, []);
 
   const handleRunFinished = useCallback((summary: RunSummary) => {
@@ -131,17 +265,28 @@ export default function App() {
         if (multiplayerClient.getState().serverConfigured) {
           multiplayerClient.connect(s.selectedBike, s.selectedRider);
         }
-        if (autostart) {
+        const activePrison = loadPrisonState();
+        if (activePrison) {
+          setPrisonState(activePrison);
+          setPrisonRemainingSec(Math.max(0, (activePrison.releaseAtMs - Date.now()) / 1000));
+          setTimesArrested(activePrison.timesArrested);
+          setChaseSummary(activePrison.summary);
+          setViewingBike(s.selectedBike);
+          ctrl.enterShowcase(s.selectedBike, s.selectedRider);
+          setScreen('prison');
+        } else if (autostart) {
           setScreen('playing');
-          ctrl.startRace(s.selectedBike, s.selectedRider, s.upgrades[s.selectedBike]);
+          ctrl.startRace(s.selectedBike, s.selectedRider, s.upgrades[s.selectedBike], 0);
         } else {
           setViewingBike(s.selectedBike);
           ctrl.enterShowcase(s.selectedBike, s.selectedRider);
           setScreen('title');
         }
+        ctrl.setOrientationPaused(window.innerHeight > window.innerWidth);
       },
       onHudUpdate: (snapshot) => setHud(snapshot),
       onRunFinished: handleRunFinished,
+      onArrested: handleArrested,
     });
 
     controllerRef.current = ctrl;
@@ -150,6 +295,7 @@ export default function App() {
       setMpConnStatus(mp.status);
     });
     const unsubRaceStart = multiplayerClient.onRaceStart((raceStart) => {
+      if (prisonRemainingRef.current > 0) return;
       const c = controllerRef.current;
       if (!c) return;
       const { selectedBike, selectedRider, upgrades } = saveRef.current;
@@ -160,26 +306,40 @@ export default function App() {
       setHud(INITIAL_HUD);
       setIsMultiplayerRace(true);
       setScreen('playing');
-      c.startMultiplayerRace(selectedBike, selectedRider, upgrades[selectedBike], raceStart, myId);
+      c.startMultiplayerRace(
+        selectedBike,
+        selectedRider,
+        upgrades[selectedBike],
+        raceStart,
+        myId,
+        timesArrestedRef.current
+      );
+    });
+    const unsubPlayerArrested = multiplayerClient.onPlayerArrested((player) => {
+      controllerRef.current?.showRaceNotice(`${player.nickname} تم القبض عليه 🚔`, 3.5);
     });
     const unsubRaceResults = multiplayerClient.onRaceResults(() => {
       controllerRef.current?.endMultiplayerRace();
       setIsMultiplayerRace(false);
-      setScreen('title');
-      setMpModalOpen(true);
+      setScreen(prisonRemainingRef.current > 0 ? 'prison' : 'title');
+      if (prisonRemainingRef.current <= 0) {
+        setMpModalOpen(true);
+      }
     });
 
     return () => {
       unsubMpState();
       unsubRaceStart();
+      unsubPlayerArrested();
       unsubRaceResults();
       ctrl.destroy();
       controllerRef.current = null;
     };
-  }, [handleRunFinished]);
+  }, [handleRunFinished, handleArrested]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isPortraitRef.current) return;
       const current = screenRef.current;
 
       if (current === 'title' && (e.code === 'Enter' || e.code === 'Space')) {
@@ -406,6 +566,7 @@ export default function App() {
   }, []);
 
   const handleOpenMultiplayer = useCallback(() => {
+    if (prisonRemainingRef.current > 0) return;
     audioEngine.playClick();
     setMpModalOpen(true);
   }, []);
@@ -414,12 +575,7 @@ export default function App() {
     <main
       className="relative w-screen h-screen overflow-hidden"
       style={{
-        background:
-          screen === 'garage'
-            ? 'linear-gradient(to bottom, #090C11 0%, #090C11 66%, #161B23 66%, #161B23 100%)'
-            : screen === 'playing' || screen === 'paused' || screen === 'victory'
-              ? 'linear-gradient(to bottom, #1349B2 0%, #1349B2 58%, #232830 58%, #232830 100%)'
-              : 'linear-gradient(to bottom, transparent 0%, transparent 68%, #282C34 68%, #282C34 100%), linear-gradient(to right, #5D633B 0%, #5D633B 74%, #0B193D 74%, #0B193D 100%)',
+        background: screen === 'garage' ? '#090C11' : '#0B1218',
       }}
     >
       <div
@@ -427,6 +583,16 @@ export default function App() {
         data-testid="phaser-canvas-mount"
         className="w-full h-full flex items-center justify-center"
       />
+
+      {debugOverlayOpen && (
+        <div
+          data-testid="debug-fps-overlay"
+          className="fixed bottom-2 left-2 z-50 pointer-events-none rounded-md bg-black/75 border border-emerald-400/50 px-2 py-1 font-mono-num text-[11px] leading-tight text-emerald-300"
+        >
+          <div>{debugStats.fps} FPS · {debugStats.frameMs.toFixed(1)} ms</div>
+          <div className="text-slate-300">steps/f {debugStats.steps} · DPR {debugStats.dpr.toFixed(1)}</div>
+        </div>
+      )}
 
       {isMultiplayerRace && screen === 'playing' && mpConnStatus === 'reconnecting' && (
         <div className="fixed top-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-lg bg-amber-950/90 border border-amber-400/80 text-xs font-bold text-amber-200 pointer-events-none">
@@ -448,6 +614,7 @@ export default function App() {
           muted={saveData.muted}
           headlightOn={headlightOn}
           mpConnStatus={mpConnStatus}
+          prisonRemainingSec={prisonRemainingSec}
           onPlay={startRace}
           onBrowseShowcaseBike={handleBrowseShowcaseBike}
           onOpenGarage={handleOpenGarage}
@@ -456,6 +623,7 @@ export default function App() {
           onToggleMute={handleToggleMute}
           onToggleHeadlight={handleToggleHeadlight}
           onToggleFullscreen={handleToggleFullscreen}
+          onToggleDebug={() => setDebugOverlayOpen((prev) => !prev)}
         />
       )}
 
@@ -464,6 +632,7 @@ export default function App() {
           saveData={saveData}
           viewingBike={viewingBike}
           mpConnStatus={mpConnStatus}
+          prisonRemainingSec={prisonRemainingSec}
           onBrowseBike={handleBrowseBike}
           onUnlockOrSelectBike={handleUnlockOrSelectBike}
           onSelectRider={handleSelectRider}
@@ -486,20 +655,35 @@ export default function App() {
           }}
           onOpenAudio={handleOpenAudio}
           onToggleMute={handleToggleMute}
+          onToggleSiren={handleToggleSiren}
           onToggleFullscreen={handleToggleFullscreen}
           onAnalogControl={handleAnalogControl}
         />
       )}
 
-      {(screen === 'paused' || screen === 'victory') && (
+      {screen === 'prison' && prisonState && (
+        <PrisonScreen
+          releaseAtMs={prisonState.releaseAtMs}
+          summary={prisonState.summary}
+          dinars={saveData.dinars}
+          onRelease={handlePrisonRelease}
+          onPayBail={handlePayBail}
+          onShowResults={() => setScreen('chase_results')}
+        />
+      )}
+
+      {(screen === 'paused' || screen === 'victory' || screen === 'chase_results') && (
         <StatusModal
           mode={screen}
           isMultiplayer={isMultiplayerRace}
           summary={runSummary}
+          chaseSummary={chaseSummary}
+          prisonRemainingSec={prisonRemainingSec}
           onResume={() => {
             controllerRef.current?.setPaused(false);
             setScreen('playing');
           }}
+          onBackToPrison={() => setScreen('prison')}
           onRestart={startRace}
           onOpenAudio={handleOpenAudio}
           onOpenGarage={handleOpenGarage}
@@ -527,6 +711,39 @@ export default function App() {
             setMpModalOpen(false);
           }}
         />
+      )}
+
+      {isPortrait && (
+        <div
+          data-testid="portrait-rotate-overlay"
+          dir="rtl"
+          className="fixed inset-0 z-[100] flex flex-col items-center justify-center gap-6 bg-[#0B1218] text-white px-6 text-center select-none"
+        >
+          <div className="w-24 h-24 rounded-3xl border-2 border-amber-400/80 bg-slate-900/90 flex items-center justify-center">
+            <svg
+              viewBox="0 0 64 64"
+              className="w-14 h-14 text-amber-300"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <g className="origin-center -rotate-12">
+                <rect x="21" y="11" width="22" height="42" rx="4" />
+                <circle cx="32" cy="46" r="1.8" fill="currentColor" stroke="none" />
+              </g>
+              <path d="M10 30a22 22 0 0 1 11-18" className="animate-pulse" />
+              <polyline points="15 11 21 12 19 18" className="animate-pulse" />
+              <path d="M54 34a22 22 0 0 1-11 18" className="animate-pulse" />
+              <polyline points="49 53 43 52 45 46" className="animate-pulse" />
+            </svg>
+          </div>
+          <p className="text-3xl font-extrabold tracking-wide text-white">
+            دوّر هاتفك للعب
+          </p>
+        </div>
       )}
     </main>
   );

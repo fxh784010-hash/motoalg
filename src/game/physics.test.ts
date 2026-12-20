@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import { computeEnvironmentState } from './environment';
 import {
   computeBikeStats,
+  computeLaneDepthScale,
   computeRacePlacement,
   createAiRacers,
   createInitialPlayerRaceState,
   HIGHWAY_LANES,
   stepAiRacers,
   stepPlayerRacePhysics,
+  WHEELIE_BALANCE_MAX_DEG,
+  WHEELIE_BALANCE_MIN_DEG,
 } from './physics';
 import type { InputState } from './types';
 
@@ -154,4 +157,72 @@ test('environment zones and day-to-night cycle transition smoothly across the ra
   assert.ok(finish.headlightIntensity > 0.9);
   assert.ok(finish.streetLightIntensity > 0.9);
   assert.ok(finish.modernAlpha > 0.9);
+});
+
+test('lane depth scale increases smoothly from 0.90 (top lane) to 1.00 (bottom lane)', () => {
+  assert.equal(computeLaneDepthScale(0), 0.9);
+  assert.equal(computeLaneDepthScale(HIGHWAY_LANES - 1), 1.0);
+  const mid = computeLaneDepthScale(1.5);
+  assert.ok(mid > 0.94 && mid < 0.96);
+  // Clamps out-of-range lanes
+  assert.equal(computeLaneDepthScale(-2), 0.9);
+  assert.equal(computeLaneDepthScale(10), 1.0);
+});
+
+test('rider torso leans forward on acceleration and backward on braking with lane roll', () => {
+  const stats = computeBikeStats('driver_rr', { engine: 1, cvt: 1, tires: 1, brakes: 1, oil: 1 });
+  const player = createInitialPlayerRaceState();
+  player.speedMps = 22;
+  player.speedKmh = 79;
+
+  for (let i = 0; i < 45; i++) {
+    stepPlayerRacePhysics(player, emptyInput({ accelerate: true, throttle: 1, steerAxis: 1 }), stats, 1 / 120);
+  }
+  assert.ok((player.riderLeanDeg ?? 0) > 0.5, 'rider should lean forward when accelerating');
+  assert.ok((player.laneRollDeg ?? 0) > 0.5, 'bike should roll into downward lane change');
+
+  for (let i = 0; i < 90; i++) {
+    stepPlayerRacePhysics(player, emptyInput({ brake: true, brakePressure: 1, steerAxis: -1 }), stats, 1 / 120);
+  }
+  assert.ok((player.riderLeanDeg ?? 0) < -0.5, 'rider should lean back when braking');
+  assert.ok((player.laneRollDeg ?? 0) < -0.5, 'bike should roll into upward lane change');
+});
+
+test('physical wheelie spring enters the 26-44 deg balance zone before tipping back', () => {
+  const stats = computeBikeStats('driver_rr', { engine: 1, cvt: 1, tires: 1, brakes: 1, oil: 1 });
+  const player = createInitialPlayerRaceState();
+  player.speedMps = 28;
+  player.speedKmh = 100;
+
+  let sawBalanceZone = false;
+  for (let i = 0; i < 180; i++) {
+    stepPlayerRacePhysics(player, emptyInput({ accelerate: true, wheelieHeld: true }), stats, 1 / 120, true);
+    if (
+      player.inWheelieBalanceZone &&
+      player.wheelieAngle >= WHEELIE_BALANCE_MIN_DEG &&
+      player.wheelieAngle <= WHEELIE_BALANCE_MAX_DEG
+    ) {
+      sawBalanceZone = true;
+    }
+  }
+  assert.equal(sawBalanceZone, true);
+  assert.ok((player.wheelieVelDeg ?? 0) !== 0 || player.wheelieAngle > 0);
+});
+
+test('AI rivals share wheel spin, suspension, lean, and lane roll variation', () => {
+  const player = createInitialPlayerRaceState();
+  const rivals = createAiRacers('tmax');
+  const initialSpin = rivals.map((r) => r.wheelSpinRad);
+
+  for (let i = 0; i < 120; i++) {
+    stepAiRacers(rivals, player, 1 / 120);
+  }
+
+  for (let i = 0; i < rivals.length; i++) {
+    assert.notEqual(rivals[i].wheelSpinRad, initialSpin[i]);
+    assert.equal(typeof rivals[i].suspensionOffset, 'number');
+    assert.equal(typeof rivals[i].leanPitch, 'number');
+    assert.equal(typeof rivals[i].riderLeanDeg, 'number');
+    assert.equal(typeof rivals[i].laneRollDeg, 'number');
+  }
 });

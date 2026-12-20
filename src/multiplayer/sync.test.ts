@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialPlayerRaceState } from '../game/physics';
 import {
+  MOTION_FLAG_ARRESTED,
   MOTION_FLAG_BRAKING,
   MOTION_FLAG_BURNOUT,
   MOTION_FLAG_FINISHED,
@@ -129,3 +130,16 @@ test('ServerClockSync tracks server clock offset smoothly', () => {
   clock.observe(2000, 1000); // +1000ms offset
   assert.equal(clock.nowServerMs(1500), 2500);
 });
+
+test('MOTION_FLAG_ARRESTED packs and decodes cleanly across RemoteSyncInterpolator', () => {
+  const player = createInitialPlayerRaceState();
+  const packed = packMotionState(player, 0, 0, 3000, true);
+  assert.equal(packed.f & MOTION_FLAG_ARRESTED, MOTION_FLAG_ARRESTED);
+
+  const interp = new RemoteSyncInterpolator();
+  interp.setRacerMeta('p9', 'Amine', 'tmax', 'track_blue');
+  interp.pushSnapshot(3000, { id: 'p9', ...packed });
+  const sample = interp.sampleAll(3000 + MP_INTERPOLATION_DELAY_MS, 1 / 60)[0];
+  assert.equal(sample.arrested, true);
+});
+

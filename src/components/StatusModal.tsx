@@ -1,12 +1,16 @@
 import React from 'react';
+import { formatPrisonShort } from '../game/policeChase';
 import { getBikeSpec } from '../game/storage';
-import type { RunSummary } from '../game/types';
+import type { ChaseRunSummary, RunSummary } from '../game/types';
 
 interface StatusModalProps {
-  mode: 'paused' | 'victory';
+  mode: 'paused' | 'victory' | 'chase_results';
   isMultiplayer?: boolean;
   summary: RunSummary | null;
+  chaseSummary?: ChaseRunSummary | null;
+  prisonRemainingSec?: number;
   onResume?: () => void;
+  onBackToPrison?: () => void;
   onRestart: () => void;
   onOpenAudio: () => void;
   onOpenGarage: () => void;
@@ -24,7 +28,10 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   mode,
   isMultiplayer = false,
   summary,
+  chaseSummary,
+  prisonRemainingSec = 0,
   onResume,
+  onBackToPrison,
   onRestart,
   onOpenAudio,
   onOpenGarage,
@@ -88,6 +95,86 @@ export const StatusModal: React.FC<StatusModalProps> = ({
               >
                 {isMultiplayer ? 'Leave Online Match' : 'Main Menu'}
               </button>
+            </div>
+          </>
+        ) : mode === 'chase_results' && chaseSummary ? (
+          <>
+            <div className="inline-block text-xs font-bold tracking-[0.2em] uppercase mb-1 text-blue-400">
+              {`${getBikeSpec(chaseSummary.bikeId).name} · POLICE CHASE`}
+            </div>
+            <h2
+              dir="rtl"
+              className="font-display font-extrabold italic text-3xl sm:text-4xl text-white tracking-wide"
+            >
+              نتائج المطاردة
+            </h2>
+
+            <div className="mt-5 grid grid-cols-2 gap-3 text-left">
+              <div className="bg-[#111E2E] border border-slate-700 rounded-lg p-3">
+                <div className="text-[11px] uppercase text-slate-400">Distance Survived</div>
+                <div className="font-mono-num text-xl font-bold text-white">
+                  {chaseSummary.distanceSurvivedM} m
+                </div>
+              </div>
+
+              <div className="bg-[#111E2E] border border-slate-700 rounded-lg p-3">
+                <div className="text-[11px] uppercase text-slate-400">Top Speed</div>
+                <div className="font-mono-num text-xl font-bold text-sky-300">
+                  {chaseSummary.topSpeedKmh} km/h
+                </div>
+              </div>
+
+              <div className="bg-[#111E2E] border border-slate-700 rounded-lg p-3">
+                <div className="text-[11px] uppercase text-slate-400">Times Arrested</div>
+                <div className="font-mono-num text-xl font-bold text-amber-400">
+                  {chaseSummary.timesArrested}x
+                </div>
+              </div>
+
+              <div className="bg-[#111E2E] border border-slate-700 rounded-lg p-3">
+                <div className="text-[11px] uppercase text-slate-400">Survival Time</div>
+                <div className="font-mono-num text-xl font-bold text-emerald-400">
+                  {chaseSummary.elapsedSec.toFixed(1)}s
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-col gap-2.5">
+              {prisonRemainingSec > 0 && onBackToPrison ? (
+                <button
+                  type="button"
+                  onClick={onBackToPrison}
+                  dir="rtl"
+                  className="w-full py-3 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-display font-extrabold text-xl tracking-wide border border-blue-400/70 transition cursor-pointer"
+                >
+                  🔒 العودة للسجن ({formatPrisonShort(prisonRemainingSec)})
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-start="true"
+                  onClick={onRestart}
+                  className="w-full py-3 rounded-lg bg-[#007A3D] hover:bg-[#008F48] text-white font-display font-extrabold italic text-2xl tracking-wider border border-white/70 transition cursor-pointer"
+                >
+                  PLAY AGAIN
+                </button>
+              )}
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={onOpenGarage}
+                  className="py-2.5 rounded-lg bg-[#142334] hover:bg-[#1C3147] text-amber-300 font-semibold border border-slate-600 transition cursor-pointer"
+                >
+                  Garage
+                </button>
+                <button
+                  type="button"
+                  onClick={onMainMenu}
+                  className="py-2.5 rounded-lg bg-[#142334] hover:bg-[#1C3147] text-slate-200 font-semibold border border-slate-600 transition cursor-pointer"
+                >
+                  Main Menu
+                </button>
+              </div>
             </div>
           </>
         ) : (

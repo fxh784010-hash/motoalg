@@ -21,6 +21,7 @@ export function generateAllGameTextures(scene: Phaser.Scene): void {
   generateAlgerianZoneTextures(scene);
   generateHighwayTextures(scene);
   generateHomeGarageAndFxTextures(scene);
+  generateMotionAndPolishTextures(scene);
 }
 
 function generateSkyAndLightTextures(scene: Phaser.Scene): void {
@@ -574,76 +575,85 @@ function generateAlgerianZoneTextures(scene: Phaser.Scene): void {
     }
   });
 
-  // 8. Roadside Guardrail + Concrete Jersey Barrier (640x48)
-  makeCanvas(scene, 'roadside_barrier_hd', 640, 48, (ctx) => {
-    ctx.fillStyle = '#949CA6';
-    ctx.fillRect(0, 6, 640, 8);
+  // 8. Low Far-Edge Steel Guardrail (640x32) sitting along the horizon edge of the road
+  makeCanvas(scene, 'roadside_barrier_hd', 640, 32, (ctx) => {
+    // Support posts every 80px
+    ctx.fillStyle = '#475569';
+    for (let x = 20; x < 640; x += 80) {
+      ctx.fillRect(x, 12, 8, 20);
+      ctx.fillStyle = '#1E242E';
+      ctx.fillRect(x, 12, 1, 20);
+      ctx.fillRect(x + 7, 12, 1, 20);
+      ctx.fillStyle = '#475569';
+    }
+
+    // Corrugated W-beam horizontal rail
+    ctx.fillStyle = '#1E242E';
+    ctx.fillRect(0, 6, 640, 14);
     ctx.fillStyle = '#CBD5E1';
-    ctx.fillRect(0, 10, 640, 4);
+    ctx.fillRect(0, 8, 640, 4);
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillRect(0, 12, 640, 4);
+    ctx.fillStyle = '#64748B';
+    ctx.fillRect(0, 16, 640, 3);
 
-    // Concrete Jersey barrier slope
-    ctx.fillStyle = '#7C8591';
-    ctx.fillRect(0, 14, 640, 24);
-    ctx.fillStyle = '#5F6773';
-    ctx.fillRect(0, 38, 640, 10);
-
-    // Joint lines & reflective hazard markers every 160px
-    for (let x = 0; x < 640; x += 160) {
-      ctx.fillStyle = 'rgba(30, 36, 44, 0.45)';
-      ctx.fillRect(x, 12, 2, 36);
+    // Subtle amber reflectors every 160px
+    for (let x = 76; x < 640; x += 160) {
       ctx.fillStyle = '#F59E0B';
-      ctx.fillRect(x + 76, 18, 10, 4);
+      ctx.fillRect(x, 10, 8, 4);
     }
   });
 }
 
 function generateHighwayTextures(scene: Phaser.Scene): void {
-  // Zoomed-in 4-Lane Textured Asphalt Highway (640x312 -> y=408..720)
-  // Lane centers inside texture: y = 58, 128, 198, 268 (70px spacing!)
-  makeCanvas(scene, 'highway_4lane', 640, 312, (ctx) => {
-    // Upper concrete curb shadow strip
+  // Single Wide 5-Lane Road (640x316 -> world y = 260..576, ~55% of 576 logical height)
+  //  - y =   0..52 : 1 extra empty far strip next to the guardrail (reserved for future use)
+  //  - y =  52..57 : solid white separator line
+  //  - y =  57..306: 4 race lanes (~62px each) with ONLY 3 sparse dashed dividers (y = 119, 181, 243)
+  //  - y = 304..309: bottom solid white shoulder line
+  makeCanvas(scene, 'highway_4lane', 640, 316, (ctx) => {
+    // Upper edge shadow right beneath the low guardrail
     ctx.fillStyle = '#181C22';
-    ctx.fillRect(0, 0, 640, 12);
+    ctx.fillRect(0, 0, 640, 6);
 
-    const roadGrad = ctx.createLinearGradient(0, 12, 0, 312);
-    roadGrad.addColorStop(0, '#272C34');
-    roadGrad.addColorStop(0.5, '#2E343E');
-    roadGrad.addColorStop(1, '#232830');
+    const roadGrad = ctx.createLinearGradient(0, 6, 0, 316);
+    roadGrad.addColorStop(0, '#262C35');
+    roadGrad.addColorStop(0.18, '#2C323C');
+    roadGrad.addColorStop(0.65, '#2E3540');
+    roadGrad.addColorStop(1, '#232931');
     ctx.fillStyle = roadGrad;
-    ctx.fillRect(0, 12, 640, 300);
+    ctx.fillRect(0, 6, 640, 310);
 
-    // Subtle asphalt aggregate grain texture (deterministic, fast to render once)
-    for (let i = 0; i < 1600; i++) {
+    // Light deterministic asphalt aggregate grain (clean, zero extra horizontal streaks)
+    for (let i = 0; i < 650; i++) {
       const ax = (i * 137) % 640;
-      const ay = 14 + ((i * 293) % 294);
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.08)';
+      const ay = 8 + ((i * 293) % 302);
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.06)';
       ctx.fillRect(ax, ay, 2, 1.5);
     }
 
-    // Tire wear tracks down each of the 4 distinct lanes
-    ctx.fillStyle = 'rgba(15, 19, 24, 0.34)';
-    ctx.fillRect(0, 44, 640, 28);
-    ctx.fillRect(0, 114, 640, 28);
-    ctx.fillRect(0, 184, 640, 28);
-    ctx.fillRect(0, 254, 640, 28);
+    // Slight darken band inside the empty far strip so it reads clearly as a reserved outer strip
+    ctx.fillStyle = 'rgba(15, 20, 28, 0.20)';
+    ctx.fillRect(0, 6, 640, 46);
 
-    // Outer shoulder solid lines (amber top shoulder + crisp white bottom shoulder)
-    ctx.fillStyle = 'rgba(245, 196, 81, 0.85)';
-    ctx.fillRect(0, 16, 640, 4.5);
-    ctx.fillStyle = 'rgba(241, 245, 249, 0.9)';
-    ctx.fillRect(0, 298, 640, 5);
+    // Continuous solid white line separating the empty far strip from the 4 race lanes
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.94)';
+    ctx.fillRect(0, 52, 640, 5);
 
-    // Crisp dashed lane dividers + cat's eye studs between lanes 1-2, 2-3, 3-4
-    const dividerYs = [93, 163, 233];
+    // 3 sparse dashed white dividers strictly between the 4 race lanes (never dozens of lines)
+    const dividerYs = [119, 181, 243];
     for (const dy of dividerYs) {
-      for (let x = 16; x < 640; x += 160) {
-        ctx.fillStyle = 'rgba(248, 250, 252, 0.9)';
-        ctx.fillRect(x, dy, 92, 5);
-        // Reflective road stud beside the dash
-        ctx.fillStyle = 'rgba(253, 224, 71, 0.72)';
-        ctx.fillRect(x + 122, dy + 1, 6, 3);
+      for (let x = 24; x < 640; x += 213) {
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.92)';
+        ctx.fillRect(x, dy, 96, 5);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.30)';
+        ctx.fillRect(x, dy + 5, 96, 1.5);
       }
     }
+
+    // Bottom solid white shoulder line
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
+    ctx.fillRect(0, 304, 640, 5);
   });
 }
 
@@ -855,5 +865,213 @@ function generateHomeGarageAndFxTextures(scene: Phaser.Scene): void {
     g.addColorStop(1, 'rgba(15, 18, 22, 0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 2, 48, 6);
+  });
+
+  // 5. Blue-only Police Roof Beacon Glow & Road Reflection Pool
+  makeCanvas(scene, 'police_beacon_glow', 190, 190, (ctx) => {
+    const g = ctx.createRadialGradient(95, 95, 4, 95, 95, 92);
+    g.addColorStop(0, 'rgba(219, 234, 254, 0.98)');
+    g.addColorStop(0.18, 'rgba(59, 130, 246, 0.85)');
+    g.addColorStop(0.5, 'rgba(37, 99, 235, 0.28)');
+    g.addColorStop(1, 'rgba(29, 78, 216, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(95, 95, 92, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  makeCanvas(scene, 'police_road_glow', 440, 120, (ctx) => {
+    const g = ctx.createRadialGradient(220, 60, 12, 220, 60, 210);
+    g.addColorStop(0, 'rgba(59, 130, 246, 0.56)');
+    g.addColorStop(0.45, 'rgba(37, 99, 235, 0.24)');
+    g.addColorStop(1, 'rgba(29, 78, 216, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(220, 60, 210, 56, 0, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // 6. Metallic Crash Spark Streak (28x8)
+  makeCanvas(scene, 'crash_spark', 28, 8, (ctx) => {
+    const g = ctx.createLinearGradient(0, 4, 28, 4);
+    g.addColorStop(0, 'rgba(251, 146, 60, 0)');
+    g.addColorStop(0.5, 'rgba(251, 191, 36, 0.92)');
+    g.addColorStop(1, 'rgba(255, 255, 240, 1)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.roundRect(0, 2, 28, 4, 2);
+    ctx.fill();
+  });
+}
+
+function generateMotionAndPolishTextures(scene: Phaser.Scene): void {
+  // 1. Pre-rendered wheel motion-blur discs (>120 km/h) to prevent wagon-wheel strobing
+  const drawBlurWheel = (
+    key: string,
+    rimColor: string,
+    hubColor: string,
+    streakColor: string
+  ) => {
+    makeCanvas(scene, key, 108, 108, (ctx) => {
+      const cx = 54;
+      const cy = 54;
+      // Outer rubber tire
+      ctx.beginPath();
+      ctx.arc(cx, cy, 48, 0, Math.PI * 2);
+      ctx.fillStyle = '#14171D';
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = '#090B0E';
+      ctx.stroke();
+
+      // Subtle sidewall sheen
+      ctx.beginPath();
+      ctx.arc(cx, cy, 42, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      // Metallic rim ring
+      ctx.beginPath();
+      ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+      ctx.fillStyle = '#1E242E';
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = rimColor;
+      ctx.stroke();
+
+      // Radial motion-blur spoke wash (soft concentric rings + smeared arcs)
+      const blurGrad = ctx.createRadialGradient(cx, cy, 9, cx, cy, 33);
+      blurGrad.addColorStop(0, hubColor);
+      blurGrad.addColorStop(0.32, streakColor);
+      blurGrad.addColorStop(0.75, 'rgba(148, 163, 184, 0.24)');
+      blurGrad.addColorStop(1, 'rgba(15, 23, 42, 0.15)');
+      ctx.beginPath();
+      ctx.arc(cx, cy, 32, 0, Math.PI * 2);
+      ctx.fillStyle = blurGrad;
+      ctx.fill();
+
+      // Soft smeared radial arcs to convey ultra-fast spinning spokes
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 22, a, a + 0.58);
+        ctx.strokeStyle = i % 2 === 0 ? 'rgba(241, 245, 249, 0.34)' : streakColor;
+        ctx.lineWidth = 7;
+        ctx.stroke();
+      }
+
+      // Brake rotor sheen ring + center axle hub
+      ctx.beginPath();
+      ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(203, 213, 225, 0.5)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#64748B';
+      ctx.fill();
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    });
+  };
+
+  drawBlurWheel('wheel_driver_blur', '#DC2626', '#991B1B', 'rgba(220, 38, 38, 0.32)');
+  drawBlurWheel('wheel_tmax_blur', '#D4AF37', '#78350F', 'rgba(212, 175, 55, 0.30)');
+
+  // 2. Soft dark contact shadow ellipses (wheel & body contact grounding)
+  makeCanvas(scene, 'contact_shadow_soft', 160, 48, (ctx) => {
+    const g = ctx.createRadialGradient(80, 24, 6, 80, 24, 78);
+    g.addColorStop(0, 'rgba(3, 5, 10, 0.85)');
+    g.addColorStop(0.5, 'rgba(3, 5, 10, 0.48)');
+    g.addColorStop(0.85, 'rgba(3, 5, 10, 0.12)');
+    g.addColorStop(1, 'rgba(3, 5, 10, 0)');
+    ctx.save();
+    ctx.translate(80, 24);
+    ctx.scale(1, 0.30);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, 78, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // 3. Faint night taillight road reflection streak
+  makeCanvas(scene, 'taillight_reflection', 190, 48, (ctx) => {
+    const g = ctx.createRadialGradient(135, 24, 4, 100, 24, 92);
+    g.addColorStop(0, 'rgba(239, 68, 68, 0.42)');
+    g.addColorStop(0.45, 'rgba(220, 38, 38, 0.16)');
+    g.addColorStop(1, 'rgba(220, 38, 38, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 190, 48);
+  });
+
+  // 4. Separate Algiers bridge / viaduct parallax layer between city and highway
+  makeCanvas(scene, 'zone_algiers_bridge', 1280, 110, (ctx) => {
+    ctx.fillStyle = 'rgba(71, 85, 105, 0.86)';
+    ctx.fillRect(0, 34, 1280, 14);
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+    ctx.fillRect(0, 32, 1280, 3);
+    // Suspension cable pylons & gentle catenary arches
+    for (let px = 120; px < 1280; px += 320) {
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(px - 10, 48, 20, 62);
+      ctx.fillStyle = '#64748B';
+      ctx.fillRect(px - 4, 0, 8, 36);
+      ctx.strokeStyle = 'rgba(203, 213, 225, 0.35)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(px, 6);
+      ctx.lineTo(px - 110, 34);
+      ctx.moveTo(px, 6);
+      ctx.lineTo(px + 110, 34);
+      ctx.moveTo(px, 14);
+      ctx.lineTo(px - 70, 34);
+      ctx.moveTo(px, 14);
+      ctx.lineTo(px + 70, 34);
+      ctx.stroke();
+    }
+    // Bridge deck safety posts
+    ctx.fillStyle = '#334155';
+    for (let x = 0; x < 1280; x += 28) {
+      ctx.fillRect(x, 26, 3, 8);
+    }
+  });
+
+  // 5. Fast foreground blurred kerb & road edge strip (bottom of highway)
+  makeCanvas(scene, 'foreground_kerb_strip', 640, 26, (ctx) => {
+    const grad = ctx.createLinearGradient(0, 0, 0, 26);
+    grad.addColorStop(0, 'rgba(20, 24, 30, 0)');
+    grad.addColorStop(0.28, 'rgba(28, 33, 42, 0.72)');
+    grad.addColorStop(1, 'rgba(12, 15, 20, 0.96)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 640, 26);
+
+    // Motion-streaked painted kerb blocks (white & dark crimson subtle alternating)
+    for (let x = 0; x < 640; x += 160) {
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.28)';
+      ctx.fillRect(x, 12, 74, 8);
+      ctx.fillStyle = 'rgba(185, 28, 28, 0.22)';
+      ctx.fillRect(x + 80, 12, 74, 8);
+    }
+    // High-speed asphalt grain streaks
+    for (let i = 0; i < 90; i++) {
+      const ax = (i * 73) % 640;
+      const ay = 6 + ((i * 19) % 18);
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.22)';
+      ctx.fillRect(ax, ay, 34, 2);
+    }
+  });
+
+  // 6. Subtle global edge vignette pre-rendered once (zero per-frame gradient)
+  makeCanvas(scene, 'screen_vignette', 640, 360, (ctx, w, h) => {
+    const g = ctx.createRadialGradient(w * 0.5, h * 0.48, w * 0.26, w * 0.5, h * 0.5, w * 0.64);
+    g.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    g.addColorStop(0.7, 'rgba(2, 6, 14, 0.08)');
+    g.addColorStop(1, 'rgba(2, 6, 14, 0.34)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
   });
 }

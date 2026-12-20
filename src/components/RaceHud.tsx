@@ -3,10 +3,12 @@ import {
   Maximize2,
   Pause,
   Radio,
+  Siren,
   SlidersHorizontal,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { POLICE_VIGNETTE_RANGE_M } from '../game/policeChase';
 import { radioEngine } from '../game/radio';
 import type { HudSnapshot, InputState } from '../game/types';
 import type { ConnectionStatus } from '../multiplayer/client';
@@ -21,6 +23,7 @@ interface RaceHudProps {
   onPause: () => void;
   onOpenAudio: () => void;
   onToggleMute: () => void;
+  onToggleSiren?: () => void;
   onToggleFullscreen: () => void;
   onAnalogControl: (
     patch: Partial<Pick<InputState, 'throttle' | 'brakePressure' | 'steerAxis' | 'wheelieHeld'>>
@@ -41,6 +44,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
   onPause,
   onOpenAudio,
   onToggleMute,
+  onToggleSiren,
   onToggleFullscreen,
   onAnalogControl,
 }) => {
@@ -173,14 +177,34 @@ export const RaceHud: React.FC<RaceHudProps> = ({
   };
 
   const handlebarAngle = steerAxis * 36;
+  const isChase = Boolean(hud.isPoliceChase);
+  const isSirenIncoming = hud.policeEventPhase === 'siren_incoming';
+  const showPoliceUi = isChase || isSirenIncoming;
+  const policeDistM = hud.policeDistanceM ?? 99;
+  const showVignette =
+    (isChase && (policeDistM <= POLICE_VIGNETTE_RANGE_M || hud.arrestPhase === 'arresting')) ||
+    isSirenIncoming;
+  const isArresting = isChase && hud.arrestPhase === 'arresting';
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-3 sm:p-5">
+      {/* Lightweight Flashing Blue Screen Edge Vignette when police vans are close */}
+      {showVignette && (
+        <div
+          className="fixed inset-0 pointer-events-none z-10 animate-pulse"
+          style={{
+            background: isArresting
+              ? 'radial-gradient(ellipse at center, rgba(37,99,235,0) 42%, rgba(37,99,235,0.52) 100%)'
+              : 'radial-gradient(ellipse at center, rgba(59,130,246,0) 52%, rgba(59,130,246,0.34) 100%)',
+          }}
+        />
+      )}
+
       {/* Top Perimeter Dashboard */}
-      <div className="flex items-start justify-between gap-3">
+      <div className="relative z-20 flex items-start justify-between gap-3">
         {/* Top-Left Telemetry & Minimal Icon Utility Bar */}
         <div className="flex flex-col gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="bg-[#0A1019]/90 border border-slate-700/80 rounded-lg px-3 py-1.5 shadow-xl flex items-baseline gap-1.5">
               <span
                 data-testid="hud-position"
@@ -204,6 +228,24 @@ export const RaceHud: React.FC<RaceHudProps> = ({
                 <div className="h-full bg-emerald-400" style={{ width: `${progressPct}%` }} />
               </div>
             </div>
+
+            {showPoliceUi && (
+              <div
+                data-testid="police-distance-alert"
+                className={`bg-[#0B1521]/92 border-2 rounded-lg px-3 py-1.5 shadow-xl flex items-center gap-2 ${
+                  hud.policeAlertActive || isSirenIncoming
+                    ? 'border-blue-400 animate-pulse text-blue-300'
+                    : 'border-slate-700/80 text-slate-200'
+                }`}
+              >
+                <span
+                  dir="rtl"
+                  className="font-display font-extrabold text-sm sm:text-base tracking-wide whitespace-nowrap"
+                >
+                  {isSirenIncoming ? '🚨 صوت صفارة الشرطة' : `🚨 الشرطة خلفك ${policeDistM} م`}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Minimal Dashboard Utility Icons */}
@@ -253,6 +295,25 @@ export const RaceHud: React.FC<RaceHudProps> = ({
               {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
             </button>
 
+            {showPoliceUi && onToggleSiren && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleSiren();
+                }}
+                aria-label={hud.sirenMuted ? 'Enable siren' : 'Mute siren'}
+                tabIndex={-1}
+                className={`w-9 h-9 rounded-lg border flex items-center justify-center cursor-pointer transition ${
+                  hud.sirenMuted
+                    ? 'bg-[#0A1019]/88 border-slate-700/80 text-slate-500'
+                    : 'bg-blue-950/90 border-blue-400/80 text-blue-300'
+                }`}
+              >
+                <Siren className="w-4 h-4" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={(e) => {
@@ -287,14 +348,32 @@ export const RaceHud: React.FC<RaceHudProps> = ({
           )}
         </div>
 
-        {/* Center-Top Active Callout */}
-        {hud.calloutText && (
-          <div className="mt-2 pointer-events-none">
+        {/* Center-Top Active Callout / Online Arrest Notice / Arrest Banner */}
+        <div className="mt-2 flex flex-col items-center gap-2 pointer-events-none">
+          {hud.noticeText && (
+            <div
+              dir="rtl"
+              data-testid="race-notice-toast"
+              className="px-4 py-1.5 rounded-lg bg-[#0B1521]/92 border border-blue-400/80 text-white text-sm sm:text-base font-bold shadow-xl whitespace-nowrap"
+            >
+              {hud.noticeText}
+            </div>
+          )}
+          {isArresting ? (
+            <div className="px-5 py-2.5 rounded-xl bg-[#0B1521]/92 border-2 border-blue-400 shadow-2xl animate-pulse">
+              <span
+                dir="rtl"
+                className="font-display font-extrabold text-2xl sm:text-4xl tracking-wide text-white"
+              >
+                قف! الشرطة قبضت عليك
+              </span>
+            </div>
+          ) : hud.calloutText ? (
             <span className="font-display font-extrabold italic text-3xl sm:text-4xl tracking-wider text-amber-300 hud-text-outline">
               {hud.calloutText}
             </span>
-          </div>
-        )}
+          ) : null}
+        </div>
 
         {/* Upper-Right Live Corner Server Dot + Realistic Circular Speedometer */}
         <div className="shrink-0 flex items-start gap-2">

@@ -5,11 +5,13 @@ import type {
   BikeModelId,
   BikeModelSpec,
   GarageSaveData,
+  PersistedPrisonState,
   RiderStyleId,
   UpgradeLevels,
 } from './types';
 
 export const SAVE_STORAGE_KEY = 'FX_MOTO_ALGERIA_V3';
+export const PRISON_STORAGE_KEY = 'FX_MOTO_ALGERIA_PRISON_V1';
 
 export const BIKE_MODELS: BikeModelSpec[] = [
   {
@@ -211,5 +213,57 @@ export function persistSaveData(data: GarageSaveData): void {
     window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
   } catch {
     // Ignore storage quota errors cleanly
+  }
+}
+
+export function loadPrisonState(nowMs: number = Date.now()): PersistedPrisonState | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(PRISON_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedPrisonState>;
+    if (
+      typeof parsed.releaseAtMs !== 'number' ||
+      !Number.isFinite(parsed.releaseAtMs) ||
+      parsed.releaseAtMs <= nowMs
+    ) {
+      window.localStorage.removeItem(PRISON_STORAGE_KEY);
+      return null;
+    }
+    const timesArrested =
+      typeof parsed.timesArrested === 'number' && parsed.timesArrested >= 1
+        ? Math.floor(parsed.timesArrested)
+        : 1;
+    return {
+      releaseAtMs: parsed.releaseAtMs,
+      timesArrested,
+      summary: parsed.summary ?? {
+        bikeId: 'driver_rr',
+        distanceSurvivedM: 0,
+        topSpeedKmh: 0,
+        timesArrested,
+        elapsedSec: 0,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function persistPrisonState(state: PersistedPrisonState): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(PRISON_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
+export function clearPrisonState(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(PRISON_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors cleanly
   }
 }

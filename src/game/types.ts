@@ -5,7 +5,9 @@ export type GameScreenState =
   | 'playing'
   | 'paused'
   | 'victory'
-  | 'gameover';
+  | 'gameover'
+  | 'prison'
+  | 'chase_results';
 
 export type BikeModelId = 'driver_rr' | 'driver_sport' | 'tmax';
 
@@ -91,6 +93,11 @@ export interface PlayerRaceState {
   leanPitch: number; // degrees (-4 brake dive, +3 accel squat)
   suspensionOffset: number;
   suspensionVel: number;
+  wheelieVelDeg?: number; // angular velocity for physical wheelie spring
+  riderLeanDeg?: number; // delayed spring torso lean (forward on accel, back on brake)
+  riderLeanVel?: number;
+  laneRollDeg?: number; // subtle roll/bank into lane changes
+  inWheelieBalanceZone?: boolean;
   wheelSpinRad: number;
   rearWheelSpinRad: number;
   isWheelie: boolean;
@@ -113,14 +120,31 @@ export interface AiRacer {
   riderStyle: RiderStyleId;
   distanceM: number;
   lanePos: number;
+  laneVel?: number;
   targetLane: number;
   speedMps: number;
   basePaceMps: number;
   laneDecisionTimer: number;
   wheelieTimer: number;
   wheelieAngle: number;
+  wheelieVelDeg?: number;
+  leanPitch?: number;
+  suspensionOffset?: number;
+  suspensionVel?: number;
+  riderLeanDeg?: number;
+  laneRollDeg?: number;
+  wheelRadiusM?: number;
+  paceWavePhase?: number;
   wheelSpinRad: number;
   suspensionPhase: number;
+  crashed?: boolean;
+  crashTimer?: number;
+  crashAngleDeg?: number;
+  crashSpinVel?: number;
+  crashHeightPx?: number;
+  crashVelY?: number;
+  crashSlideMps?: number;
+  crashLaneVel?: number;
 }
 
 export interface RunSummary {
@@ -136,6 +160,78 @@ export interface RunSummary {
   isNewBest: boolean;
 }
 
+export type ArrestPhase = 'none' | 'arresting' | 'arrested';
+
+export type PoliceEventPhase = 'idle' | 'siren_incoming' | 'chasing' | 'arresting' | 'arrested';
+
+export interface PersistedPrisonState {
+  releaseAtMs: number;
+  timesArrested: number;
+  summary: ChaseRunSummary;
+}
+
+export interface PoliceVanState {
+  id: number;
+  distanceM: number;
+  lanePos: number;
+  targetLane: number;
+  speedMps: number;
+  wheelSpinRad: number;
+  suspensionPhase: number;
+  isBraking: boolean;
+  laneDecisionTimer: number;
+  targetStopOffsetM: number; // used during arrest sequence (one ahead, one behind)
+}
+
+export interface ChaseTrafficBike {
+  id: number;
+  bikeId: BikeModelId;
+  riderStyle: RiderStyleId;
+  distanceM: number;
+  lanePos: number;
+  speedMps: number;
+  wheelSpinRad: number;
+  suspensionPhase: number;
+  crashed: boolean;
+  crashTimer: number;
+  crashAngleDeg: number;
+  crashSpinVel: number;
+  crashHeightPx: number;
+  crashVelY: number;
+  crashSlideMps: number;
+  crashLaneVel: number;
+}
+
+export interface CrashState {
+  active: boolean;
+  timer: number;
+  reason: 'collision' | 'wheelie_flip' | 'none';
+  angleDeg: number;
+  spinVelDeg: number;
+  heightPx: number;
+  velY: number;
+  slideSpeedMps: number;
+  laneVel: number;
+  justCrashed: boolean;
+  // Separated rider tumble state during crash
+  riderOffsetX?: number;
+  riderOffsetY?: number;
+  riderVx?: number;
+  riderVy?: number;
+  riderAngleDeg?: number;
+  riderSpinVel?: number;
+  riderLaneVel?: number;
+  riderLaneOffset?: number;
+}
+
+export interface ChaseRunSummary {
+  bikeId: BikeModelId;
+  distanceSurvivedM: number;
+  topSpeedKmh: number;
+  timesArrested: number;
+  elapsedSec: number;
+}
+
 export interface HudSnapshot {
   speedKmh: number;
   maxDialKmh: number;
@@ -148,4 +244,13 @@ export interface HudSnapshot {
   isWheelie: boolean;
   wheelieScore: number;
   calloutText: string;
+  isPoliceChase?: boolean;
+  policeEventPhase?: PoliceEventPhase;
+  policeDistanceM?: number;
+  policeAlertActive?: boolean;
+  sirenMuted?: boolean;
+  isCrashed?: boolean;
+  arrestPhase?: ArrestPhase;
+  timesArrested?: number;
+  noticeText?: string;
 }

@@ -3,6 +3,7 @@ import { audioEngine } from './audio';
 import { computeEnvironmentState } from './environment';
 import {
   computeBikeStats,
+  computeLaneDepthScale,
   computeRacePlacement,
   createAiRacers,
   createInitialPlayerRaceState,
@@ -10,13 +11,31 @@ import {
   stepAiRacers,
   stepPlayerRacePhysics,
 } from './physics';
+import {
+  checkAiRaceCollisions,
+  checkBustedCondition,
+  checkRemoteRaceCollisions,
+  createIdleCrashState,
+  createInitialChaseStateAt,
+  hashRoomSeed,
+  POLICE_ALERT_RANGE_M,
+  POLICE_SIREN_LEAD_SEC,
+  rollPoliceEvent,
+  stepPlayerCrash,
+  stepPoliceVans,
+  type PoliceChaseState,
+  type PoliceEventPlan,
+} from './policeChase';
 import { generateAllGameTextures } from './textures';
 import type {
   AiRacer,
   BikeModelId,
+  ChaseRunSummary,
+  CrashState,
   HudSnapshot,
   InputState,
   PlayerRaceState,
+  PoliceEventPhase,
   RiderStyleId,
   RunSummary,
   UpgradeLevels,
@@ -26,17 +45,119 @@ import type { RaceStartPayload } from '../multiplayer/protocol';
 import type { DecodedRemoteRacer } from '../multiplayer/sync';
 
 export const GAME_WIDTH = 1280;
-export const GAME_HEIGHT = 720;
+export const GAME_HEIGHT = 576;
+export const DECORATIVE_CARS_ENABLED = false;
 
-// 4-lane zoomed-in highway (y = 408..720)
-const LANE_Y = [458, 530, 602, 674];
-const LANE_SPACING = 72;
+// Single wide 5-lane road (y = 260..576, ~55% of 576):
+//   - y = 260..312: 1 extra empty far strip next to the guardrail (reserved for future use)
+//   - y = 312..317: solid white separator line
+//   - y = 317..566: 4 race lanes (bikes strictly clamped to [0, 3])
+const LANE_Y = [356, 418, 480, 542];
+const LANE_SPACING = 62;
 const PIXELS_PER_METER = 24;
 const PLAYER_BASE_X = 240;
 
 // Zoomed-in motorcycle scale so player bike + rider occupy ~35-42% of screen width (~450-510px)
 const RACE_CHASSIS_SCALE = 0.78;
 const WHEEL_PNG_RADIUS_PX = 49;
+const WHEEL_BLUR_RADIUS_PX = 49;
+const FIXED_DT = 1 / 120;
+const MAX_FRAME_DT = 0.05;
+const HUD_EMIT_INTERVAL_SEC = 0.10;
+
+interface DebugStats {
+  fps: number;
+  frameMs: number;
+  steps: number;
+  dpr: number;
+}
+
+interface PlayerRenderSnap {
+  distanceM: number;
+  lanePos: number;
+  wheelSpinRad: number;
+  rearWheelSpinRad: number;
+  wheelieAngle: number;
+  leanPitch: number;
+  suspensionOffset: number;
+  steerAngleDeg: number;
+  riderLeanDeg: number;
+  laneRollDeg: number;
+  speedKmh: number;
+}
+
+interface AiRenderSnap {
+  id: number;
+  distanceM: number;
+  lanePos: number;
+  wheelSpinRad: number;
+  wheelieAngle: number;
+  leanPitch: number;
+  suspensionOffset: number;
+  riderLeanDeg: number;
+  laneRollDeg: number;
+  crashAngleDeg: number;
+  crashHeightPx: number;
+}
+
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function lerpAngleRad(a: number, b: number, t: number): number {
+  let diff = b - a;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  return a + diff * t;
+}
+
+function lerpColorHex(c1: number, c2: number, t: number): number {
+  const k = Math.max(0, Math.min(1, t));
+  const r1 = (c1 >> 16) & 255;
+  const g1 = (c1 >> 8) & 255;
+  const b1 = c1 & 255;
+  const r2 = (c2 >> 16) & 255;
+  const g2 = (c2 >> 8) & 255;
+  const b2 = c2 & 255;
+  const r = Math.round(r1 + (r2 - r1) * k);
+  const g = Math.round(g1 + (g2 - g1) * k);
+  const b = Math.round(b1 + (b2 - b1) * k);
+  return (r << 16) | (g << 8) | b;
+}
+
+function computeBikeTint(env: {
+  sunsetAlpha: number;
+  twilightAlpha: number;
+  nightAlpha: number;
+}): number {
+  let tint = 0xffffff;
+  if (env.sunsetAlpha > 0.01) {
+    tint = lerpColorHex(tint, 0xffcca0, Math.min(1, env.sunsetAlpha * 0.85));
+  }
+  if (env.twilightAlpha > 0.01) {
+    tint = lerpColorHex(tint, 0xb5c4e8, Math.min(1, env.twilightAlpha * 0.9));
+  }
+  if (env.nightAlpha > 0.01) {
+    tint = lerpColorHex(tint, 0x8fa9d8, Math.min(1, env.nightAlpha));
+  }
+  return tint;
+}
+
+// Exact measured pixel coordinates for extracted right-facing Algerian police Sprinter sprites
+const POLICE_VAN_BODY_W = 1122;
+const POLICE_VAN_BODY_H = 506;
+const POLICE_VAN_FRONT_WHEEL_X = 901;
+const POLICE_VAN_FRONT_WHEEL_Y = 431;
+const POLICE_VAN_REAR_WHEEL_X = 211.5;
+const POLICE_VAN_REAR_WHEEL_Y = 431;
+const POLICE_VAN_WHEEL_R = 77;
+const POLICE_VAN_BEACON_X = 641.5;
+const POLICE_VAN_BEACON_Y = 21;
+const POLICE_VAN_HEADLIGHT_X = 1066;
+const POLICE_VAN_HEADLIGHT_Y = 282;
+const POLICE_VAN_TAILLIGHT_X = 38;
+const POLICE_VAN_TAILLIGHT_Y = 270;
+const POLICE_VAN_SCALE = 0.50; // ~561px long — imposing ~1.9x bike chassis while keeping both vans readable on screen
 
 interface BikeRigGeometry {
   chassisKey: string;
@@ -153,15 +274,21 @@ const RIDER_RIG_SPECS: Record<RiderStyleId, RiderRigGeometry> = {
 interface BikeVisualRig {
   container: Phaser.GameObjects.Container;
   shadow: Phaser.GameObjects.Ellipse;
+  rearWheelShadow: Phaser.GameObjects.Image;
+  frontWheelShadow: Phaser.GameObjects.Image;
   headlightBeam: Phaser.GameObjects.Triangle;
   headlightPool: Phaser.GameObjects.Image;
   taillightGlow: Phaser.GameObjects.Image;
+  taillightReflection: Phaser.GameObjects.Image;
   rearWheel: Phaser.GameObjects.Image;
   frontWheel: Phaser.GameObjects.Image;
+  rearWheelBlur: Phaser.GameObjects.Image;
+  frontWheelBlur: Phaser.GameObjects.Image;
   rearCaliper: Phaser.GameObjects.Image;
   frontCaliper: Phaser.GameObjects.Image;
   chassis: Phaser.GameObjects.Image;
   rider: Phaser.GameObjects.Image;
+  crashRider: Phaser.GameObjects.Image;
   bikeId: BikeModelId;
   riderStyle: RiderStyleId;
 }
@@ -187,11 +314,35 @@ interface BurnoutSkidMark {
 }
 
 interface SpeedLine {
+  rect: Phaser.GameObjects.Rectangle;
   x: number;
   y: number;
   len: number;
   speedMult: number;
-  alpha: number;
+  baseAlpha: number;
+  isWindDust: boolean;
+}
+
+interface PoliceVanVisualRig {
+  container: Phaser.GameObjects.Container;
+  shadow: Phaser.GameObjects.Ellipse;
+  roadBlueGlow: Phaser.GameObjects.Image;
+  headlightBeam: Phaser.GameObjects.Triangle;
+  headlightPool: Phaser.GameObjects.Image;
+  body: Phaser.GameObjects.Image;
+  rearWheel: Phaser.GameObjects.Image;
+  frontWheel: Phaser.GameObjects.Image;
+  taillightGlow: Phaser.GameObjects.Image;
+  beaconGlow: Phaser.GameObjects.Image;
+}
+
+interface CrashSparkParticle {
+  sprite: Phaser.GameObjects.Image;
+  active: boolean;
+  vx: number;
+  vy: number;
+  age: number;
+  life: number;
 }
 
 export interface GameControllerCallbacks {
@@ -199,6 +350,7 @@ export interface GameControllerCallbacks {
   onReady: () => void;
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onRunFinished: (summary: RunSummary) => void;
+  onArrested?: (summary: ChaseRunSummary) => void;
 }
 
 class PreloadScene extends Phaser.Scene {
@@ -229,6 +381,10 @@ class PreloadScene extends Phaser.Scene {
     this.load.image('standing_track_blue', '/assets/sprites/standing_track_blue.png');
     this.load.image('standing_track_black', '/assets/sprites/standing_track_black.png');
     this.load.image('standing_vest_blue', '/assets/sprites/standing_vest_blue.png');
+
+    // Extracted Algerian police Sprinter van & rotating wheel sprites
+    this.load.image('police_van_body', '/assets/sprites/police_van_body.png');
+    this.load.image('police_van_wheel', '/assets/sprites/police_van_wheel.png');
   }
 
   public create(): void {
@@ -260,6 +416,7 @@ class HighwayScene extends Phaser.Scene {
   private coastalTile!: Phaser.GameObjects.TileSprite;
   private algiersTile!: Phaser.GameObjects.TileSprite;
   private algiersLightsTile!: Phaser.GameObjects.TileSprite;
+  private bridgeTile!: Phaser.GameObjects.TileSprite;
   private maqamMonument!: Phaser.GameObjects.Image;
   private forestTile!: Phaser.GameObjects.TileSprite;
   private ruralTile!: Phaser.GameObjects.TileSprite;
@@ -270,9 +427,10 @@ class HighwayScene extends Phaser.Scene {
   private streetlampTile!: Phaser.GameObjects.TileSprite;
   private streetlampGlows: Phaser.GameObjects.Image[] = [];
   private highwayTile!: Phaser.GameObjects.TileSprite;
+  private foregroundKerbTile!: Phaser.GameObjects.TileSprite;
   private roadAmbientOverlay!: Phaser.GameObjects.Rectangle;
   private skyAmbientOverlay!: Phaser.GameObjects.Rectangle;
-  private speedLinesGfx!: Phaser.GameObjects.Graphics;
+  private vignetteOverlay!: Phaser.GameObjects.Image;
   private speedLines: SpeedLine[] = [];
   private finishLineGfx!: Phaser.GameObjects.Graphics;
 
@@ -282,16 +440,20 @@ class HighwayScene extends Phaser.Scene {
   private garageStudioLabel!: Phaser.GameObjects.Text;
   private garageRider!: Phaser.GameObjects.Image;
 
-  // Pooled Tire Burnout Smoke & Skid Marks (zero per-frame allocations)
+  // Pooled Tire Burnout Smoke, Skid Marks & Crash Sparks (zero per-frame allocations)
   private smokePool: BurnoutSmokeParticle[] = [];
   private skidPool: BurnoutSkidMark[] = [];
+  private sparkPool: CrashSparkParticle[] = [];
   private smokeCursor = 0;
   private skidCursor = 0;
+  private sparkCursor = 0;
   private burnoutEmitAccum = 0;
 
-  // Bike rigs
+  // Bike & Police Van rigs
   private playerRig!: BikeVisualRig;
   private aiRigs = new Map<number, BikeVisualRig>();
+  private trafficRigs: BikeVisualRig[] = [];
+  private policeVanRigs: PoliceVanVisualRig[] = [];
   private remoteRigs = new Map<
     string,
     { rig: BikeVisualRig; label: Phaser.GameObjects.Text }
@@ -304,14 +466,43 @@ class HighwayScene extends Phaser.Scene {
   private mpRemotes: DecodedRemoteRacer[] = [];
   private mpFinishNotified = false;
   private mpMenuOpen = false;
+  private orientationPaused = false;
   private player: PlayerRaceState = createInitialPlayerRaceState();
+  private playerCrash: CrashState = createIdleCrashState();
+  private bumpCooldown = 0;
   private aiRacers: AiRacer[] = [];
+  private chaseState: PoliceChaseState | null = null;
+  private policeEventPlan: PoliceEventPlan = { active: false, triggerDistanceM: 0, seed: 0 };
+  private policePhase: PoliceEventPhase = 'idle';
+  private policeEventTriggered = false;
+  private sirenLeadTimer = 0;
+  private arrestNotified = false;
+  private sessionArrestCount = 0;
+  private announcedArrestedIds = new Set<string>();
+  private noticeText = '';
+  private noticeTimer = 0;
   private runElapsedSec = 0;
   private hudEmitTimer = 0;
   private scrollMeters = 0;
   private monumentWorldX = 960;
   private calloutText = '';
   private calloutTimer = 0;
+  private policeBrakeSmokeAccum = 0;
+  private tireDustAccum = 0;
+  private crashSparkAccum = 0;
+
+  // Fixed-timestep 1/120 s accumulator + render interpolation & performance telemetry
+  private physicsAccum = 0;
+  private avgFrameMs = 16.67;
+  private lastStepsPerFrame = 1;
+  private prevPlayerSnap: PlayerRenderSnap | null = null;
+  private prevAiSnaps = new Map<number, AiRenderSnap>();
+  private camZoom = 1.0;
+  private camShakeX = 0;
+  private camShakeY = 0;
+  private baseScrollX = 0;
+  private baseScrollY = 0;
+  private playerSurgeX = 0;
 
   // Input state (supports both analog touch pedals/handlebar and keyboard)
   private keyInput: Record<string, boolean> = {};
@@ -329,15 +520,16 @@ class HighwayScene extends Phaser.Scene {
   constructor(callbacks: GameControllerCallbacks) {
     super('HighwayScene');
     this.callbacks = callbacks;
-    for (let i = 0; i < 12; i++) {
-      this.speedLines.push({
-        x: (i * 150) % GAME_WIDTH,
-        y: 65 + ((i * 47) % 240),
-        len: 95 + (i % 4) * 50,
-        speedMult: 0.95 + (i % 3) * 0.25,
-        alpha: 0.18 + (i % 3) * 0.1,
-      });
-    }
+  }
+
+  public getDebugStats(): DebugStats {
+    const fps = this.avgFrameMs > 0.1 ? Math.round(1000 / this.avgFrameMs) : 60;
+    return {
+      fps: Math.min(240, Math.max(1, fps)),
+      frameMs: this.avgFrameMs,
+      steps: this.lastStepsPerFrame,
+      dpr: Math.min(window.devicePixelRatio || 1, 2),
+    };
   }
 
   public create(): void {
@@ -346,10 +538,93 @@ class HighwayScene extends Phaser.Scene {
     this.buildBurnoutPools();
     this.playerRig = this.createBikeRig(this.bikeId, this.riderStyle);
     this.bindKeyboardListeners();
+    this.syncViewportCover();
+    const onResize = () => this.syncViewportCover();
+    this.scale.on(Phaser.Scale.Events.RESIZE, onResize);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.scale.off(Phaser.Scale.Events.RESIZE, onResize);
+    });
     audioEngine.installGestureUnlocker();
     audioEngine.preloadAllAssets();
     this.enterShowcase(this.bikeId, this.riderStyle);
     this.callbacks.onReady();
+  }
+
+  private getViewBounds(): { left: number; width: number; top: number; height: number } {
+    return { left: 0, width: GAME_WIDTH, top: 0, height: GAME_HEIGHT };
+  }
+
+  private syncViewportCover(): void {
+    // Fixed 1280x576 logical frame scaled via Phaser.Scale.FIT (letterboxed, never stretched)
+    this.baseScrollX = 0;
+    this.baseScrollY = 0;
+    this.cameras.main.setScroll(0, 0);
+
+    const { left, width, top, height } = this.getViewBounds();
+    const skyH = 272;
+
+    const coverBg = (img: Phaser.GameObjects.Image) => {
+      const sx = width / img.width;
+      const sy = height / img.height;
+      const sc = Math.max(sx, sy);
+      img.setPosition(GAME_WIDTH * 0.5, GAME_HEIGHT * 0.5).setOrigin(0.5, 0.5).setScale(sc);
+    };
+
+    if (this.skyDay) {
+      this.skyDay.setPosition(left, top).setDisplaySize(width, skyH);
+      this.skySunset.setPosition(left, top).setDisplaySize(width, skyH);
+      this.skyTwilight.setPosition(left, top).setDisplaySize(width, skyH);
+      this.skyNight.setPosition(left, top).setDisplaySize(width, skyH);
+      this.moonStars.setPosition(left, top).setDisplaySize(width, 232);
+      this.cloudTile.setPosition(left, 34).setSize(width, 148);
+      this.coastalTile.setPosition(left, 92).setSize(width, 170);
+      this.algiersTile.setPosition(left, 52).setSize(width, 210);
+      this.algiersLightsTile.setPosition(left, 52).setSize(width, 210);
+      this.bridgeTile.setPosition(left, 152).setSize(width, 110);
+      this.forestTile.setPosition(left, 42).setSize(width, 220);
+      this.ruralTile.setPosition(left, 62).setSize(width, 200);
+      this.modernTile.setPosition(left, 42).setSize(width, 220);
+      this.skyAmbientOverlay.setPosition(left, top).setSize(width, 260);
+      this.streetlampTile.setPosition(left, 32).setSize(width, 230);
+      this.barrierTile.setPosition(left, 230).setSize(width, 32);
+      this.highwayTile.setPosition(left, 260).setSize(width, 316);
+      this.foregroundKerbTile.setPosition(left, GAME_HEIGHT - 12).setSize(width, 12);
+      this.roadAmbientOverlay.setPosition(left, 260).setSize(width, 316);
+      this.vignetteOverlay.setPosition(left, top).setDisplaySize(width, height);
+    }
+
+    if (this.homeGarageBg) {
+      coverBg(this.homeGarageBg);
+    }
+    if (this.garageBackdrop) {
+      this.garageBackdrop.clear();
+      this.garageBackdrop.fillStyle(0x090c11, 1);
+      this.garageBackdrop.fillRect(left, top, width, height);
+      this.garageBackdrop.fillStyle(0x161c26, 0.9);
+      this.garageBackdrop.fillRect(420, 214, 355, 164);
+      this.garageBackdrop.fillStyle(0x0d121a, 0.95);
+      this.garageBackdrop.fillRect(435, 228, 325, 136);
+      this.garageBackdrop.fillStyle(0x161b23, 1);
+      this.garageBackdrop.fillRect(left, 392, width, height - 392);
+      this.garageBackdrop.fillStyle(0x26303d, 0.75);
+      this.garageBackdrop.fillRect(left, 392, width, 4);
+      this.garageBackdrop.fillStyle(0x280c12, 0.72);
+      this.garageBackdrop.fillRoundedRect(795, 96, 230, 64, 10);
+      this.garageBackdrop.lineStyle(2, 0xdc2626, 0.55);
+      this.garageBackdrop.strokeRoundedRect(795, 96, 230, 64, 10);
+      this.garageBackdrop.fillStyle(0xe2e8f0, 0.92);
+      this.garageBackdrop.fillRoundedRect(535, 58, 96, 12, 6);
+      this.garageBackdrop.fillStyle(0xffffff, 0.085);
+      this.garageBackdrop.beginPath();
+      this.garageBackdrop.moveTo(548, 70);
+      this.garageBackdrop.lineTo(618, 70);
+      this.garageBackdrop.lineTo(845, 456);
+      this.garageBackdrop.lineTo(315, 456);
+      this.garageBackdrop.closePath();
+      this.garageBackdrop.fillPath();
+      this.garageBackdrop.fillStyle(0xffffff, 0.06);
+      this.garageBackdrop.fillEllipse(583, 456, 460, 48);
+    }
   }
 
   private buildScenery(): void {
@@ -361,102 +636,143 @@ class HighwayScene extends Phaser.Scene {
 
     // 2. Night Stars & Moon + Daytime Sun Glow + Atmospheric Clouds
     this.moonStars = this.add.image(0, 0, 'moon_stars').setOrigin(0, 0).setDepth(0.8).setAlpha(0);
-    this.sunGlow = this.add.image(155, 110, 'sun_glow').setDepth(1.0);
+    this.sunGlow = this.add.image(155, 68, 'sun_glow').setDepth(1.0);
     this.cloudTile = this.add
-      .tileSprite(0, 74, GAME_WIDTH, 160, 'cloud_layer_hd')
+      .tileSprite(0, 34, GAME_WIDTH, 148, 'cloud_layer_hd')
       .setOrigin(0, 0)
       .setDepth(1.4);
 
-    // 3. Algerian Environment Parallax Zones (y = 200..408)
+    // 3. Algerian Environment Parallax Zones (horizon ~40% = y=230..260)
     this.coastalTile = this.add
-      .tileSprite(0, 240, GAME_WIDTH, 170, 'zone_sea_coastal')
+      .tileSprite(0, 92, GAME_WIDTH, 170, 'zone_sea_coastal')
       .setOrigin(0, 0)
       .setDepth(2.0);
 
     this.algiersTile = this.add
-      .tileSprite(0, 200, GAME_WIDTH, 210, 'zone_algiers_skyline')
+      .tileSprite(0, 52, GAME_WIDTH, 210, 'zone_algiers_skyline')
       .setOrigin(0, 0)
       .setDepth(2.2)
       .setAlpha(0);
 
     this.algiersLightsTile = this.add
-      .tileSprite(0, 200, GAME_WIDTH, 210, 'zone_algiers_lights')
+      .tileSprite(0, 52, GAME_WIDTH, 210, 'zone_algiers_lights')
       .setOrigin(0, 0)
       .setDepth(2.3)
       .setAlpha(0);
 
+    // Algiers viaduct / cable-stayed bridge parallax layer (0.40x)
+    this.bridgeTile = this.add
+      .tileSprite(0, 152, GAME_WIDTH, 110, 'zone_algiers_bridge')
+      .setOrigin(0, 0)
+      .setDepth(2.9)
+      .setAlpha(0.92);
+
     this.maqamMonument = this.add
-      .image(960, 404, 'maqam_echahid_hd')
+      .image(960, 258, 'maqam_echahid_hd')
       .setOrigin(0.5, 1)
-      .setScale(0.95)
+      .setScale(0.76)
       .setDepth(2.4);
 
     this.forestTile = this.add
-      .tileSprite(0, 192, GAME_WIDTH, 220, 'zone_mountains_forest')
+      .tileSprite(0, 42, GAME_WIDTH, 220, 'zone_mountains_forest')
       .setOrigin(0, 0)
       .setDepth(2.6)
       .setAlpha(0);
 
     this.ruralTile = this.add
-      .tileSprite(0, 212, GAME_WIDTH, 200, 'zone_rural_countryside')
+      .tileSprite(0, 62, GAME_WIDTH, 200, 'zone_rural_countryside')
       .setOrigin(0, 0)
       .setDepth(2.7)
       .setAlpha(0);
 
     this.modernTile = this.add
-      .tileSprite(0, 192, GAME_WIDTH, 220, 'zone_modern_highway')
+      .tileSprite(0, 42, GAME_WIDTH, 220, 'zone_modern_highway')
       .setOrigin(0, 0)
       .setDepth(2.8)
       .setAlpha(0);
 
     // Sky ambient tint for sunset/night depth
     this.skyAmbientOverlay = this.add
-      .rectangle(0, 0, GAME_WIDTH, 412, 0x050b18, 0)
+      .rectangle(0, 0, GAME_WIDTH, 260, 0x050b18, 0)
       .setOrigin(0, 0)
       .setDepth(3.1);
 
-    // 4. Wind / Speed Streak Lines
-    this.speedLinesGfx = this.add.graphics().setDepth(3.4);
+    // 4. Pooled Wind / Speed Streak Lines & Wind Particles (activate strongly above ~150 km/h)
+    this.speedLines = [];
+    for (let i = 0; i < 20; i++) {
+      const isWindDust = i >= 12;
+      const len = isWindDust ? 22 + (i % 3) * 16 : 95 + (i % 4) * 52;
+      const h = isWindDust ? 2 : 2.5;
+      const y = isWindDust ? 320 + ((i * 47) % 230) : 34 + ((i * 37) % 180);
+      const x = (i * 130) % (GAME_WIDTH + 240);
+      const rect = this.add
+        .rectangle(x, y, len, h, isWindDust ? 0xe2e8f0 : 0xffffff, 0)
+        .setOrigin(0, 0.5)
+        .setDepth(isWindDust ? 58 : 3.4);
+      this.speedLines.push({
+        rect,
+        x,
+        y,
+        len,
+        speedMult: isWindDust ? 1.35 + (i % 3) * 0.25 : 0.95 + (i % 3) * 0.25,
+        baseAlpha: isWindDust ? 0.22 : 0.16 + (i % 3) * 0.1,
+        isWindDust,
+      });
+    }
 
-    // 5. Highway Streetlight Poles + Concrete/Steel Guardrail Barrier
+    // 5. Highway Streetlight Poles + Low Far-Edge Steel Guardrail
     this.streetlampTile = this.add
-      .tileSprite(0, 180, GAME_WIDTH, 230, 'streetlamp_tile')
+      .tileSprite(0, 32, GAME_WIDTH, 230, 'streetlamp_tile')
       .setOrigin(0, 0)
       .setDepth(3.6);
 
     this.barrierTile = this.add
-      .tileSprite(0, 368, GAME_WIDTH, 48, 'roadside_barrier_hd')
+      .tileSprite(0, 230, GAME_WIDTH, 32, 'roadside_barrier_hd')
       .setOrigin(0, 0)
       .setDepth(4.0);
 
-    // 6. Wide 4-Lane Zoomed Textured Asphalt Highway (y = 408..720)
+    // 6. Single Wide 5-Lane Road (y = 260..576, ~55% of 576 logical height)
     this.highwayTile = this.add
-      .tileSprite(0, 408, GAME_WIDTH, 312, 'highway_4lane')
+      .tileSprite(0, 260, GAME_WIDTH, 316, 'highway_4lane')
       .setOrigin(0, 0)
       .setDepth(5.0);
 
     // Subtle night darkening over the asphalt so headlights & streetlamps pop brightly
     this.roadAmbientOverlay = this.add
-      .rectangle(0, 408, GAME_WIDTH, 312, 0x030712, 0)
+      .rectangle(0, 260, GAME_WIDTH, 316, 0x030712, 0)
       .setOrigin(0, 0)
       .setDepth(5.5);
 
-    // Streetlight illumination cones pooled along highway median (active from dusk into night)
-    for (let i = 0; i < 4; i++) {
+    // Streetlight illumination cones pooled along highway edge (active from dusk into night)
+    for (let i = 0; i < 6; i++) {
       const glow = this.add
-        .image(i * 320, 200, 'streetlamp_glow')
+        .image(i * 320, 52, 'streetlamp_glow')
         .setOrigin(0.5, 0)
         .setDepth(6.0)
         .setAlpha(0);
       this.streetlampGlows.push(glow);
     }
 
-    // 7. Checkered Asphalt Finish Line strip
+    // Fast foreground kerb strip at bottom edge (kept thin so bottom lane tires stay fully visible)
+    this.foregroundKerbTile = this.add
+      .tileSprite(0, GAME_HEIGHT - 12, GAME_WIDTH, 12, 'foreground_kerb_strip')
+      .setOrigin(0, 0)
+      .setDepth(56);
+
+    // Subtle global edge vignette over the whole scene
+    this.vignetteOverlay = this.add
+      .image(0, 0, 'screen_vignette')
+      .setOrigin(0, 0)
+      .setDisplaySize(GAME_WIDTH, GAME_HEIGHT)
+      .setDepth(70)
+      .setAlpha(0.72);
+
+    // 7. Checkered Asphalt Finish Line strip across the 4 race lanes (y = 317..566)
     this.finishLineGfx = this.add.graphics().setDepth(6.5).setVisible(false);
-    for (let row = 0; row < 15; row++) {
+    for (let row = 0; row < 12; row++) {
       for (let col = 0; col < 2; col++) {
         this.finishLineGfx.fillStyle((row + col) % 2 === 0 ? 0xffffff : 0x111827, 0.95);
-        this.finishLineGfx.fillRect(col * 18, row * 20, 18, 20);
+        this.finishLineGfx.fillRect(col * 18, row * 21, 18, 21);
       }
     }
   }
@@ -509,9 +825,9 @@ class HighwayScene extends Phaser.Scene {
     this.garageBackdrop.fillEllipse(583, 550, 460, 52);
 
     this.garageStudioLabel = this.add
-      .text(910, 164, 'FX HAMZA\nALGIERS GARAGE', {
+      .text(910, 128, 'FX HAMZA\nALGIERS GARAGE', {
         fontFamily: "'Barlow Condensed', sans-serif",
-        fontSize: '23px',
+        fontSize: '21px',
         fontStyle: 'bold italic',
         color: '#F87171',
         align: 'center',
@@ -523,9 +839,9 @@ class HighwayScene extends Phaser.Scene {
 
     const standingSpec = RIDER_RIG_SPECS[this.riderStyle];
     this.garageRider = this.add
-      .image(850, 558, standingSpec.standingKey)
+      .image(850, 462, standingSpec.standingKey)
       .setOrigin(0.5, 1)
-      .setScale(0.86)
+      .setScale(0.78)
       .setDepth(51)
       .setVisible(false);
   }
@@ -562,10 +878,26 @@ class HighwayScene extends Phaser.Scene {
         life: 0.5,
       });
     }
+    for (let i = 0; i < 36; i++) {
+      const sprite = this.add
+        .image(0, 0, 'crash_spark')
+        .setOrigin(0.5, 0.5)
+        .setDepth(62)
+        .setVisible(false);
+      this.sparkPool.push({
+        sprite,
+        active: false,
+        vx: 0,
+        vy: 0,
+        age: 0,
+        life: 0.35,
+      });
+    }
   }
 
   private clearBurnoutPools(): void {
     this.burnoutEmitAccum = 0;
+    this.policeBrakeSmokeAccum = 0;
     for (const p of this.smokePool) {
       p.active = false;
       p.sprite.setVisible(false);
@@ -573,6 +905,32 @@ class HighwayScene extends Phaser.Scene {
     for (const s of this.skidPool) {
       s.active = false;
       s.sprite.setVisible(false);
+    }
+    for (const sp of this.sparkPool) {
+      sp.active = false;
+      sp.sprite.setVisible(false);
+    }
+  }
+
+  private emitCrashSparks(x: number, y: number, lanePos: number, count = 20): void {
+    if (this.sparkPool.length === 0) return;
+    for (let i = 0; i < count; i++) {
+      const sp = this.sparkPool[this.sparkCursor % this.sparkPool.length];
+      this.sparkCursor++;
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 130 + Math.random() * 290;
+      sp.active = true;
+      sp.age = 0;
+      sp.life = 0.25 + Math.random() * 0.28;
+      sp.vx = Math.cos(angle) * speed - 60;
+      sp.vy = Math.sin(angle) * speed - 110;
+      sp.sprite
+        .setPosition(x + (Math.random() - 0.5) * 28, y + (Math.random() - 0.5) * 20)
+        .setScale(0.75 + Math.random() * 0.75)
+        .setAngle(Phaser.Math.RadToDeg(angle))
+        .setAlpha(1)
+        .setDepth(45 + lanePos * 8)
+        .setVisible(true);
     }
   }
 
@@ -647,10 +1005,196 @@ class HighwayScene extends Phaser.Scene {
       sk.sprite.x += (sk.vx - scrollSpeedMps * PIXELS_PER_METER * 0.5) * dt;
       sk.sprite.setAlpha(0.65 * (1 - t));
     }
+
+    for (const sp of this.sparkPool) {
+      if (!sp.active) continue;
+      sp.age += dt;
+      if (sp.age >= sp.life) {
+        sp.active = false;
+        sp.sprite.setVisible(false);
+        continue;
+      }
+      const t = sp.age / sp.life;
+      sp.vy += 640 * dt;
+      sp.sprite.x += (sp.vx - scrollSpeedMps * 6) * dt;
+      sp.sprite.y += sp.vy * dt;
+      sp.sprite.setAngle(Phaser.Math.RadToDeg(Math.atan2(sp.vy, sp.vx)));
+      sp.sprite.setAlpha(1 - t * t);
+    }
+  }
+
+  private createPoliceVanRig(): PoliceVanVisualRig {
+    const s = POLICE_VAN_SCALE;
+    const shadow = this.add.ellipse(0, 0, 620 * s * 1.65, 44, 0x05070a, 0.56).setDepth(14);
+    const roadBlueGlow = this.add
+      .image(0, 0, 'police_road_glow')
+      .setOrigin(0.5, 0.5)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(14.6)
+      .setAlpha(0);
+
+    const headlightPool = this.add
+      .image(0, 0, 'headlight_pool')
+      .setOrigin(0.15, 0.5)
+      .setDepth(14.5)
+      .setAlpha(0);
+
+    const headlightBeam = this.add
+      .triangle(0, 0, 0, -8, 420, -82, 420, 66, 0xe0f2fe, 0.22)
+      .setOrigin(0, 0.5)
+      .setDepth(15);
+
+    const container = this.add.container(-900, LANE_Y[2]).setDepth(20);
+    const body = this.add
+      .image(0, 0, 'police_van_body')
+      .setOrigin(0, 0)
+      .setScale(s)
+      .setPosition(-POLICE_VAN_REAR_WHEEL_X * s, -POLICE_VAN_REAR_WHEEL_Y * s);
+
+    const rearWheel = this.add
+      .image(0, 0, 'police_van_wheel')
+      .setOrigin(0.5, 0.5)
+      .setScale((POLICE_VAN_WHEEL_R / 80) * s);
+
+    const frontWheel = this.add
+      .image(
+        (POLICE_VAN_FRONT_WHEEL_X - POLICE_VAN_REAR_WHEEL_X) * s,
+        (POLICE_VAN_FRONT_WHEEL_Y - POLICE_VAN_REAR_WHEEL_Y) * s,
+        'police_van_wheel'
+      )
+      .setOrigin(0.5, 0.5)
+      .setScale((POLICE_VAN_WHEEL_R / 80) * s);
+
+    const taillightGlow = this.add
+      .image(
+        (POLICE_VAN_TAILLIGHT_X - POLICE_VAN_REAR_WHEEL_X) * s,
+        (POLICE_VAN_TAILLIGHT_Y - POLICE_VAN_REAR_WHEEL_Y) * s,
+        'taillight_glow'
+      )
+      .setOrigin(0.5, 0.5)
+      .setScale(1.15)
+      .setAlpha(0);
+
+    const beaconGlow = this.add
+      .image(
+        (POLICE_VAN_BEACON_X - POLICE_VAN_REAR_WHEEL_X) * s,
+        (POLICE_VAN_BEACON_Y - POLICE_VAN_REAR_WHEEL_Y) * s,
+        'police_beacon_glow'
+      )
+      .setOrigin(0.5, 0.5)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setScale(0.95)
+      .setAlpha(0.5);
+
+    container.add([body, rearWheel, frontWheel, taillightGlow, beaconGlow]);
+
+    return {
+      container,
+      shadow,
+      roadBlueGlow,
+      headlightBeam,
+      headlightPool,
+      body,
+      rearWheel,
+      frontWheel,
+      taillightGlow,
+      beaconGlow,
+    };
+  }
+
+  private positionPoliceVanRig(
+    rig: PoliceVanVisualRig,
+    rearAxleScreenX: number,
+    lanePos: number,
+    wheelSpinRad: number,
+    bouncePx: number,
+    headlightIntensity: number,
+    isBraking: boolean,
+    beaconFlash01: number,
+    nightFactor: number,
+    tintColor = 0xffffff
+  ): void {
+    const depthScale = computeLaneDepthScale(lanePos);
+    const s = POLICE_VAN_SCALE * depthScale;
+    const laneY = LANE_Y[0] + lanePos * LANE_SPACING;
+    const groundY = laneY + 20;
+    const wheelRpx = POLICE_VAN_WHEEL_R * s;
+    const axleY = groundY - wheelRpx;
+    const centerDx = ((POLICE_VAN_FRONT_WHEEL_X - POLICE_VAN_REAR_WHEEL_X) * s) * 0.5;
+    const bodyWidthHalf = (POLICE_VAN_BODY_W * s) * 0.5 - POLICE_VAN_REAR_WHEEL_X * s;
+
+    const { left, width } = this.getViewBounds();
+    const visible = rearAxleScreenX > left - 720 && rearAxleScreenX < left + width + 680;
+    rig.container.setVisible(visible);
+    rig.shadow.setVisible(visible);
+    rig.roadBlueGlow.setVisible(visible);
+    rig.headlightBeam.setVisible(visible);
+    rig.headlightPool.setVisible(visible);
+    if (!visible) return;
+
+    rig.container.setPosition(rearAxleScreenX, axleY).setScale(depthScale).setDepth(20 + lanePos * 8 + 1);
+    rig.body.setTint(tintColor);
+    rig.rearWheel.setTint(tintColor);
+    rig.frontWheel.setTint(tintColor);
+    rig.rearWheel.rotation = wheelSpinRad;
+    rig.frontWheel.rotation = wheelSpinRad;
+    rig.body.y = -POLICE_VAN_REAR_WHEEL_Y * s + bouncePx;
+    rig.taillightGlow.y = (POLICE_VAN_TAILLIGHT_Y - POLICE_VAN_REAR_WHEEL_Y) * s + bouncePx;
+    rig.beaconGlow.y = (POLICE_VAN_BEACON_Y - POLICE_VAN_REAR_WHEEL_Y) * s + bouncePx;
+
+    // Single BLUE roof beacon flashing bright blue / dim blue (stronger at night)
+    const bright = 0.25 + beaconFlash01 * (0.75 + nightFactor * 0.25);
+    rig.beaconGlow.setAlpha(Math.min(1, bright)).setScale(0.75 + beaconFlash01 * 0.65);
+
+    // Soft blue glow cast onto road and nearby objects (stronger at night)
+    rig.roadBlueGlow
+      .setPosition(rearAxleScreenX + bodyWidthHalf, groundY - 4)
+      .setScale(1.0 + beaconFlash01 * 0.35, 0.85 + beaconFlash01 * 0.28)
+      .setAlpha((0.18 + beaconFlash01 * 0.42) * (0.55 + nightFactor * 0.9))
+      .setDepth(14.8 + lanePos * 8);
+
+    // Brake light flare
+    rig.taillightGlow.setAlpha(isBraking ? 0.95 : Math.max(0, (headlightIntensity - 0.35) * 0.65));
+
+    // Grounded van shadow
+    rig.shadow
+      .setPosition(rearAxleScreenX + centerDx, groundY + 3)
+      .setDepth(14 + lanePos * 8);
+
+    // Night headlights
+    const hlX = rearAxleScreenX + (POLICE_VAN_HEADLIGHT_X - POLICE_VAN_REAR_WHEEL_X) * s;
+    const hlY = axleY + (POLICE_VAN_HEADLIGHT_Y - POLICE_VAN_REAR_WHEEL_Y) * s + bouncePx;
+    rig.headlightBeam
+      .setPosition(hlX, hlY)
+      .setAngle(6)
+      .setAlpha(0.06 + headlightIntensity * 0.48)
+      .setDepth(16 + lanePos * 8);
+    rig.headlightPool
+      .setPosition(rearAxleScreenX + (POLICE_VAN_BODY_W - POLICE_VAN_REAR_WHEEL_X) * s + 10, groundY - 6)
+      .setScale(1.18)
+      .setAlpha(Math.max(0, headlightIntensity - 0.14) * 0.92)
+      .setDepth(14.6 + lanePos * 8);
   }
 
   private createBikeRig(bikeId: BikeModelId, riderStyle: RiderStyleId): BikeVisualRig {
-    const shadow = this.add.ellipse(0, 0, 380, 38, 0x05070a, 0.54).setDepth(14);
+    const shadow = this.add.ellipse(0, 0, 380, 30, 0x05070a, 0.34).setDepth(13.8);
+    const rearWheelShadow = this.add
+      .image(0, 0, 'contact_shadow_soft')
+      .setOrigin(0.5, 0.5)
+      .setDepth(14.1)
+      .setAlpha(0.76);
+    const frontWheelShadow = this.add
+      .image(0, 0, 'contact_shadow_soft')
+      .setOrigin(0.5, 0.5)
+      .setDepth(14.1)
+      .setAlpha(0.76);
+
+    const taillightReflection = this.add
+      .image(0, 0, 'taillight_reflection')
+      .setOrigin(0.85, 0.5)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(14.3)
+      .setAlpha(0);
 
     const headlightPool = this.add
       .image(0, 0, 'headlight_pool')
@@ -667,26 +1211,50 @@ class HighwayScene extends Phaser.Scene {
 
     const rearWheel = this.add.image(0, 0, 'wheel_driver').setOrigin(0.5, 0.5);
     const frontWheel = this.add.image(250, 0, 'wheel_driver').setOrigin(0.5, 0.5);
+    const rearWheelBlur = this.add.image(0, 0, 'wheel_driver_blur').setOrigin(0.5, 0.5).setAlpha(0);
+    const frontWheelBlur = this.add.image(250, 0, 'wheel_driver_blur').setOrigin(0.5, 0.5).setAlpha(0);
     const rearCaliper = this.add.image(0, 0, 'wheel_caliper').setOrigin(0.5, 0.5);
     const frontCaliper = this.add.image(250, 0, 'wheel_caliper').setOrigin(0.5, 0.5);
     const chassis = this.add.image(0, 0, 'chassis_driver_rr').setOrigin(0, 0).setScale(RACE_CHASSIS_SCALE);
     const taillightGlow = this.add.image(0, 0, 'taillight_glow').setOrigin(0.5, 0.5).setAlpha(0);
     const rider = this.add.image(0, 0, 'rider_track_blue');
 
-    container.add([rearWheel, frontWheel, rearCaliper, frontCaliper, chassis, taillightGlow, rider]);
+    container.add([
+      rearWheel,
+      frontWheel,
+      rearWheelBlur,
+      frontWheelBlur,
+      rearCaliper,
+      frontCaliper,
+      chassis,
+      taillightGlow,
+      rider,
+    ]);
+
+    const crashRider = this.add
+      .image(0, 0, 'rider_track_blue')
+      .setOrigin(0.5, 0.5)
+      .setDepth(24)
+      .setVisible(false);
 
     const rig: BikeVisualRig = {
       container,
       shadow,
+      rearWheelShadow,
+      frontWheelShadow,
       headlightBeam,
       headlightPool,
       taillightGlow,
+      taillightReflection,
       rearWheel,
       frontWheel,
+      rearWheelBlur,
+      frontWheelBlur,
       rearCaliper,
       frontCaliper,
       chassis,
       rider,
+      crashRider,
       bikeId,
       riderStyle,
     };
@@ -701,19 +1269,30 @@ class HighwayScene extends Phaser.Scene {
     const spec = BIKE_RIG_SPECS[bikeId];
     const riderSpec = RIDER_RIG_SPECS[riderStyle];
     const s = RACE_CHASSIS_SCALE;
+    const blurKey = bikeId === 'tmax' ? 'wheel_tmax_blur' : 'wheel_driver_blur';
 
     rig.rearWheel.setTexture(spec.wheelKey);
     rig.frontWheel.setTexture(spec.wheelKey);
+    rig.rearWheelBlur.setTexture(blurKey);
+    rig.frontWheelBlur.setTexture(blurKey);
     rig.chassis.setTexture(spec.chassisKey).setOrigin(0, 0).setScale(s);
     rig.rider
       .setTexture(riderSpec.mountedKey)
       .setOrigin(riderSpec.hipX / riderSpec.width, riderSpec.hipY / riderSpec.height)
       .setScale(s * spec.riderScaleMult);
+    rig.crashRider
+      .setTexture(riderSpec.mountedKey)
+      .setOrigin(0.5, 0.5)
+      .setScale(s * spec.riderScaleMult * 0.92);
 
     rig.rearWheel.setPosition(0, 0).setScale((spec.rearRadius / WHEEL_PNG_RADIUS_PX) * s);
     rig.frontWheel
       .setPosition((spec.frontX - spec.rearX) * s, (spec.frontY - spec.rearY) * s)
       .setScale((spec.frontRadius / WHEEL_PNG_RADIUS_PX) * s);
+    rig.rearWheelBlur.setPosition(0, 0).setScale((spec.rearRadius / WHEEL_BLUR_RADIUS_PX) * s);
+    rig.frontWheelBlur
+      .setPosition((spec.frontX - spec.rearX) * s, (spec.frontY - spec.rearY) * s)
+      .setScale((spec.frontRadius / WHEEL_BLUR_RADIUS_PX) * s);
 
     const rearCalScale = (spec.rearRadius / 38) * s * 0.92;
     const frontCalScale = (spec.frontRadius / 38) * s * 0.92;
@@ -744,60 +1323,152 @@ class HighwayScene extends Phaser.Scene {
     isBraking = false,
     steerDeg = 0,
     rigScale = 1.0,
-    rearWheelSpinRad = wheelSpinRad
+    rearWheelSpinRad = wheelSpinRad,
+    extras?: {
+      riderLeanDeg?: number;
+      laneRollDeg?: number;
+      tintColor?: number;
+      alpha?: number;
+      airHeightPx?: number;
+      isBurnout?: boolean;
+      crashRiderPose?: {
+        x: number;
+        y: number;
+        angleDeg: number;
+        lanePos: number;
+        alpha: number;
+      } | null;
+    }
   ): void {
     const spec = BIKE_RIG_SPECS[rig.bikeId];
     const s = RACE_CHASSIS_SCALE;
+    const depthScale = computeLaneDepthScale(lanePos);
+    const effectiveScale = rigScale * depthScale;
     const laneY = LANE_Y[0] + lanePos * LANE_SPACING;
-    const rearRadiusPx = spec.rearRadius * s * rigScale;
+    const rearRadiusPx = spec.rearRadius * s * effectiveScale;
     const groundY = laneY + 18;
     const axleY = groundY - rearRadiusPx;
+    const laneRollDeg = extras?.laneRollDeg ?? 0;
     const totalAngleDeg = -wheelieAngle - leanPitch;
     const isWheelie = wheelieAngle >= 14;
+    const airHeightPx = extras?.airHeightPx ?? 0;
+    const alpha = extras?.alpha ?? 1;
+    const tintColor = extras?.tintColor ?? 0xffffff;
 
-    rig.container.setScale(rigScale);
-    rig.container.setPosition(screenX, axleY + suspensionOffset * 0.55 * rigScale);
-    rig.container.setAngle(totalAngleDeg);
+    // Subtle squash on Y simulates 2D side-view roll/bank into lane changes
+    const rollSquashY = 1 - Math.min(0.055, Math.abs(laneRollDeg) * 0.006);
+    rig.container.setScale(effectiveScale, effectiveScale * rollSquashY);
+    rig.container.setPosition(screenX, axleY + suspensionOffset * 0.55 * effectiveScale);
+    rig.container.setAngle(totalAngleDeg + laneRollDeg * 0.16);
     rig.container.setDepth(20 + lanePos * 8 + depthOffset);
+    rig.container.setAlpha(alpha);
+
+    // Time-of-day color grading tint on bike, wheels & rider
+    rig.chassis.setTint(tintColor);
+    rig.rider.setTint(tintColor);
+    rig.rearWheel.setTint(tintColor);
+    rig.frontWheel.setTint(tintColor);
+    rig.rearWheelBlur.setTint(tintColor);
+    rig.frontWheelBlur.setTint(tintColor);
 
     rig.rearWheel.rotation = rearWheelSpinRad;
     rig.frontWheel.rotation = wheelSpinRad;
+    rig.rearWheelBlur.rotation = rearWheelSpinRad * 0.45;
+    rig.frontWheelBlur.rotation = wheelSpinRad * 0.45;
 
-    // Suspension bounce compresses sprung body/rider while wheels stay planted on road
-    rig.chassis.y = -spec.rearY * s + suspensionOffset * 0.42;
-    rig.taillightGlow.y = (spec.tailY - spec.rearY) * s + suspensionOffset * 0.42;
-    rig.rider.y = (spec.seatY - spec.rearY) * s + suspensionOffset * 0.72;
+    // Crossfade crisp spokes -> pre-rendered motion-blur disc between 105 and 128 km/h
+    const speedBlur = Math.max(0, Math.min(1, (speedKmh - 105) / 23));
+    const rearBlurAlpha = extras?.isBurnout ? 0.85 : speedBlur;
+    rig.rearWheelBlur.setAlpha(rearBlurAlpha);
+    rig.frontWheelBlur.setAlpha(speedBlur);
+    rig.rearWheel.setAlpha(1 - rearBlurAlpha * 0.72);
+    rig.frontWheel.setAlpha(1 - speedBlur * 0.72);
 
+    // Suspension bounce compresses sprung body/rider while wheels stay planted on asphalt
+    rig.chassis.y = -spec.rearY * s + suspensionOffset * 0.46;
+    rig.taillightGlow.y = (spec.tailY - spec.rearY) * s + suspensionOffset * 0.46;
+    rig.rider.y = (spec.seatY - spec.rearY) * s + suspensionOffset * 0.78;
+
+    // Delayed rider lean spring (forward on accel, back on brake) + head/torso stabilization
+    const springLean = extras?.riderLeanDeg ?? 0;
     const speedTuckDeg = Math.max(0, Math.min(4.8, (speedKmh - 70) * 0.04));
-    const wheelieCounterDeg = wheelieAngle * 0.22;
+    const wheelieCounterDeg = wheelieAngle * 0.28;
     const steerBodyTilt = steerDeg * 0.06;
-    rig.rider.setAngle(spec.riderLeanDeg - speedTuckDeg + wheelieCounterDeg + steerBodyTilt);
+    rig.rider.setAngle(spec.riderLeanDeg + springLean - speedTuckDeg + wheelieCounterDeg + steerBodyTilt);
 
     // Brake light flares bright red on braking & glows softly at night
-    const tailAlpha = isBraking ? 0.95 : Math.max(0, (headlightIntensity - 0.35) * 0.65);
+    const tailAlpha = isBraking ? 0.95 : Math.max(0, (headlightIntensity - 0.32) * 0.68);
     rig.taillightGlow.setAlpha(tailAlpha);
 
-    // Crisp grounded bike shadow shifting subtly with wheelie & lane steering
-    const centerDx = ((spec.frontX - spec.rearX) * s * rigScale) * 0.5;
-    rig.shadow.setPosition(screenX + centerDx - wheelieAngle * 0.9, groundY + 2 + steerDeg * 0.08);
-    rig.shadow.setScale(Math.max(0.68, rigScale * (1 - wheelieAngle * 0.0055)), rigScale);
-    rig.shadow.setDepth(14 + lanePos * 8 + depthOffset);
+    // Dual wheel contact shadows + soft stretched body shadow
+    const wheelbasePx = (spec.frontX - spec.rearX) * s * effectiveScale;
+    const centerDx = wheelbasePx * 0.5;
+    const speedStretch = 1 + Math.min(0.45, speedKmh / 420);
+    const airFade = Math.max(0.22, 1 - airHeightPx / 120);
+    const frontLiftPx = Math.max(0, Math.sin(Phaser.Math.DegToRad(Math.max(0, wheelieAngle))) * wheelbasePx);
+    const frontLiftFade = Math.max(0.18, 1 - frontLiftPx / 185);
+
+    rig.rearWheelShadow
+      .setPosition(screenX, groundY + 1)
+      .setScale(effectiveScale * 0.86 * speedStretch * airFade, effectiveScale * 0.62 * airFade)
+      .setAlpha(0.76 * airFade * alpha)
+      .setDepth(14.1 + lanePos * 8 + depthOffset);
+
+    rig.frontWheelShadow
+      .setPosition(screenX + wheelbasePx * Math.cos(Phaser.Math.DegToRad(totalAngleDeg)), groundY + 1)
+      .setScale(
+        effectiveScale * 0.82 * speedStretch * airFade * frontLiftFade,
+        effectiveScale * 0.58 * airFade * frontLiftFade
+      )
+      .setAlpha(0.74 * airFade * frontLiftFade * alpha)
+      .setDepth(14.1 + lanePos * 8 + depthOffset);
+
+    rig.shadow
+      .setPosition(screenX + centerDx - wheelieAngle * 0.9, groundY + 2 + steerDeg * 0.08)
+      .setScale(Math.max(0.62, effectiveScale * speedStretch * (1 - wheelieAngle * 0.0055) * airFade), effectiveScale * airFade)
+      .setAlpha(0.36 * airFade * alpha)
+      .setDepth(13.8 + lanePos * 8 + depthOffset);
+
+    // Night road reflection of taillight stretching behind the rear wheel
+    rig.taillightReflection
+      .setPosition(screenX - 4, groundY - 2)
+      .setScale(effectiveScale * (isBraking ? 1.25 : 0.95), effectiveScale * 0.9)
+      .setAlpha((isBraking ? 0.42 : 0) + Math.max(0, headlightIntensity - 0.25) * 0.55)
+      .setDepth(14.3 + lanePos * 8 + depthOffset);
 
     // Headlight beam + asphalt pool strengthen continuously as twilight/night falls
-    const hlRelX = (spec.headlightX - spec.rearX) * s * rigScale;
-    const hlRelY = (spec.headlightY - spec.rearY) * s * rigScale;
+    const hlRelX = (spec.headlightX - spec.rearX) * s * effectiveScale;
+    const hlRelY = (spec.headlightY - spec.rearY) * s * effectiveScale;
     const rad = Phaser.Math.DegToRad(totalAngleDeg);
     const hlX = screenX + Math.cos(rad) * hlRelX - Math.sin(rad) * hlRelY;
     const hlY = axleY + Math.sin(rad) * hlRelX + Math.cos(rad) * hlRelY;
     rig.headlightBeam.setPosition(hlX, hlY);
     rig.headlightBeam.setAngle(totalAngleDeg + 7);
-    rig.headlightBeam.setAlpha((isWheelie ? 0.14 : 0.08) + headlightIntensity * 0.42);
+    rig.headlightBeam.setAlpha(((isWheelie ? 0.14 : 0.08) + headlightIntensity * 0.44) * alpha);
     rig.headlightBeam.setDepth(16 + lanePos * 8 + depthOffset);
 
     rig.headlightPool.setPosition(screenX + centerDx * 2.05, groundY - 8);
-    rig.headlightPool.setScale(rigScale * (isWheelie ? 0.65 : 1.05));
-    rig.headlightPool.setAlpha(isWheelie ? headlightIntensity * 0.25 : Math.max(0, headlightIntensity - 0.18) * 0.85);
+    rig.headlightPool.setScale(effectiveScale * (isWheelie ? 0.65 : 1.08));
+    rig.headlightPool.setAlpha(
+      (isWheelie ? headlightIntensity * 0.25 : Math.max(0, headlightIntensity - 0.16) * 0.92) * alpha
+    );
     rig.headlightPool.setDepth(14.5 + lanePos * 8 + depthOffset);
+
+    // Separated rider sprite during crash
+    const crashRiderPose = extras?.crashRiderPose ?? null;
+    if (crashRiderPose) {
+      rig.rider.setVisible(false);
+      rig.crashRider
+        .setVisible(true)
+        .setPosition(crashRiderPose.x, crashRiderPose.y)
+        .setAngle(crashRiderPose.angleDeg)
+        .setScale(s * spec.riderScaleMult * 0.92 * computeLaneDepthScale(crashRiderPose.lanePos))
+        .setTint(tintColor)
+        .setAlpha(crashRiderPose.alpha)
+        .setDepth(22 + crashRiderPose.lanePos * 8 + depthOffset);
+    } else {
+      rig.crashRider.setVisible(false);
+    }
   }
 
   private bindKeyboardListeners(): void {
@@ -855,20 +1526,50 @@ class HighwayScene extends Phaser.Scene {
     this.clearTouchInputs();
   }
 
+  private destroyBikeRig(rig: BikeVisualRig): void {
+    rig.container.destroy();
+    rig.shadow.destroy();
+    rig.rearWheelShadow.destroy();
+    rig.frontWheelShadow.destroy();
+    rig.taillightReflection.destroy();
+    rig.headlightBeam.destroy();
+    rig.headlightPool.destroy();
+    rig.crashRider.destroy();
+  }
+
+  private setBikeRigVisible(rig: BikeVisualRig, visible: boolean): void {
+    rig.container.setVisible(visible);
+    rig.shadow.setVisible(visible);
+    rig.rearWheelShadow.setVisible(visible);
+    rig.frontWheelShadow.setVisible(visible);
+    rig.taillightReflection.setVisible(visible);
+    rig.headlightBeam.setVisible(visible);
+    rig.headlightPool.setVisible(visible);
+    if (!visible) rig.crashRider.setVisible(false);
+  }
+
   private clearAiRigs(): void {
     for (const rig of this.aiRigs.values()) {
-      rig.container.destroy();
-      rig.shadow.destroy();
-      rig.headlightBeam.destroy();
-      rig.headlightPool.destroy();
+      this.destroyBikeRig(rig);
     }
     this.aiRigs.clear();
 
+    for (const rig of this.trafficRigs) {
+      this.destroyBikeRig(rig);
+    }
+    this.trafficRigs = [];
+
+    for (const van of this.policeVanRigs) {
+      van.container.destroy();
+      van.shadow.destroy();
+      van.roadBlueGlow.destroy();
+      van.headlightBeam.destroy();
+      van.headlightPool.destroy();
+    }
+    this.policeVanRigs = [];
+
     for (const item of this.remoteRigs.values()) {
-      item.rig.container.destroy();
-      item.rig.shadow.destroy();
-      item.rig.headlightBeam.destroy();
-      item.rig.headlightPool.destroy();
+      this.destroyBikeRig(item.rig);
       item.label.destroy();
     }
     this.remoteRigs.clear();
@@ -886,16 +1587,19 @@ class HighwayScene extends Phaser.Scene {
     this.coastalTile.setVisible(visible);
     this.algiersTile.setVisible(visible);
     this.algiersLightsTile.setVisible(visible);
+    this.bridgeTile.setVisible(visible);
     this.maqamMonument.setVisible(visible);
     this.forestTile.setVisible(visible);
     this.ruralTile.setVisible(visible);
     this.modernTile.setVisible(visible);
     this.skyAmbientOverlay.setVisible(visible);
-    this.speedLinesGfx.setVisible(visible);
+    for (const line of this.speedLines) line.rect.setVisible(visible);
     this.streetlampTile.setVisible(visible);
     this.barrierTile.setVisible(visible);
     this.highwayTile.setVisible(visible);
+    this.foregroundKerbTile.setVisible(visible);
     this.roadAmbientOverlay.setVisible(visible);
+    this.vignetteOverlay.setVisible(visible);
     for (const glow of this.streetlampGlows) glow.setVisible(visible);
   }
 
@@ -908,11 +1612,11 @@ class HighwayScene extends Phaser.Scene {
 
   private applyShowcasePose(): void {
     const spec = BIKE_RIG_SPECS[this.bikeId];
-    const showcaseScale = 1.15;
+    const showcaseScale = 1.04;
     const effective = RACE_CHASSIS_SCALE * showcaseScale;
     const rearRadiusPx = spec.rearRadius * effective;
     const centerDx = ((spec.frontX - spec.rearX) * effective) * 0.5;
-    const groundY = 582;
+    const groundY = 472;
     const bikeScreenX = 505 - centerDx;
     const axleY = groundY - rearRadiusPx;
 
@@ -924,11 +1628,35 @@ class HighwayScene extends Phaser.Scene {
     this.playerRig.frontWheel.rotation = 0;
     this.playerRig.chassis.y = -spec.rearY * RACE_CHASSIS_SCALE;
 
+    const wheelbasePx = (spec.frontX - spec.rearX) * effective;
     this.playerRig.shadow
       .setPosition(bikeScreenX + centerDx, groundY + 4)
       .setScale(showcaseScale * 1.06, showcaseScale)
+      .setAlpha(0.38)
       .setDepth(45)
       .setVisible(true);
+    this.playerRig.rearWheelShadow
+      .setPosition(bikeScreenX, groundY + 2)
+      .setScale(showcaseScale * 0.9, showcaseScale * 0.65)
+      .setAlpha(0.75)
+      .setDepth(45.2)
+      .setVisible(true);
+    this.playerRig.frontWheelShadow
+      .setPosition(bikeScreenX + wheelbasePx, groundY + 2)
+      .setScale(showcaseScale * 0.85, showcaseScale * 0.6)
+      .setAlpha(0.72)
+      .setDepth(45.2)
+      .setVisible(true);
+    this.playerRig.taillightReflection.setVisible(false);
+    this.playerRig.rearWheelBlur.setAlpha(0);
+    this.playerRig.frontWheelBlur.setAlpha(0);
+    this.playerRig.rearWheel.setAlpha(1);
+    this.playerRig.frontWheel.setAlpha(1);
+    this.playerRig.crashRider.setVisible(false);
+    this.playerRig.container.setAlpha(1);
+    this.playerRig.chassis.clearTint();
+    this.playerRig.rearWheel.clearTint();
+    this.playerRig.frontWheel.clearTint();
 
     const hlX = bikeScreenX + (spec.headlightX - spec.rearX) * effective;
     const hlY = axleY + (spec.headlightY - spec.rearY) * effective;
@@ -970,6 +1698,7 @@ class HighwayScene extends Phaser.Scene {
     this.applyShowcasePose();
 
     audioEngine.stopRemoteEngines();
+    audioEngine.stopSiren();
     audioEngine.stopEngine(wasActiveRace);
   }
 
@@ -991,35 +1720,63 @@ class HighwayScene extends Phaser.Scene {
     this.garageRider.setTexture(standingSpec.standingKey).setVisible(true);
 
     this.updateRigAppearance(this.playerRig, bikeId, riderStyle);
-    const garageScale = 0.88;
+    const garageScale = 0.80;
     const spec = BIKE_RIG_SPECS[bikeId];
     const rearRadiusPx = spec.rearRadius * RACE_CHASSIS_SCALE * garageScale;
     const centerDx = ((spec.frontX - spec.rearX) * RACE_CHASSIS_SCALE * garageScale) * 0.5;
     this.playerRig.container.setScale(garageScale);
-    this.playerRig.container.setPosition(578 - centerDx, 548 - rearRadiusPx);
+    this.playerRig.container.setPosition(578 - centerDx, 456 - rearRadiusPx);
     this.playerRig.container.setAngle(0);
     this.playerRig.container.setDepth(50);
     this.playerRig.rearWheel.rotation = 0;
     this.playerRig.frontWheel.rotation = 0;
     this.playerRig.chassis.y = -spec.rearY * RACE_CHASSIS_SCALE;
 
+    const wheelbasePx = (spec.frontX - spec.rearX) * RACE_CHASSIS_SCALE * garageScale;
     this.playerRig.shadow
-      .setPosition(578, 550)
+      .setPosition(578, 458)
       .setScale(garageScale, garageScale)
+      .setAlpha(0.4)
       .setDepth(45)
       .setVisible(true);
+    this.playerRig.rearWheelShadow
+      .setPosition(578 - centerDx, 456)
+      .setScale(garageScale * 0.85, garageScale * 0.6)
+      .setAlpha(0.76)
+      .setDepth(45.2)
+      .setVisible(true);
+    this.playerRig.frontWheelShadow
+      .setPosition(578 - centerDx + wheelbasePx, 456)
+      .setScale(garageScale * 0.8, garageScale * 0.56)
+      .setAlpha(0.74)
+      .setDepth(45.2)
+      .setVisible(true);
+    this.playerRig.taillightReflection.setVisible(false);
+    this.playerRig.rearWheelBlur.setAlpha(0);
+    this.playerRig.frontWheelBlur.setAlpha(0);
+    this.playerRig.rearWheel.setAlpha(1);
+    this.playerRig.frontWheel.setAlpha(1);
+    this.playerRig.crashRider.setVisible(false);
+    this.playerRig.container.setAlpha(1);
+    this.playerRig.chassis.clearTint();
+    this.playerRig.rearWheel.clearTint();
+    this.playerRig.frontWheel.clearTint();
     this.playerRig.headlightBeam.setVisible(false);
     this.playerRig.headlightPool.setVisible(false);
     this.playerRig.taillightGlow.setAlpha(0);
     this.playerRig.rider.setVisible(false);
 
+    this.cameras.main.setZoom(1).setScroll(this.baseScrollX, this.baseScrollY);
+    audioEngine.stopSiren();
     audioEngine.stopEngine(wasActiveRace);
   }
 
   public startNewRace(
     bikeId: BikeModelId,
     riderStyle: RiderStyleId,
-    upgrades: UpgradeLevels
+    upgrades: UpgradeLevels,
+    timesArrestedInSession = 0,
+    releaseMessage = ''
   ): void {
     this.raceMode = 'single';
     this.mpRaceLengthM = RACE_LENGTH_M;
@@ -1037,13 +1794,27 @@ class HighwayScene extends Phaser.Scene {
     this.clearAiRigs();
     this.clearBurnoutPools();
     this.clearAllInputs();
+    this.playerCrash = createIdleCrashState();
+    this.bumpCooldown = 0;
+    this.chaseState = null;
+    this.policePhase = 'idle';
+    this.policeEventTriggered = false;
+    this.sirenLeadTimer = 0;
+    this.arrestNotified = false;
+    this.sessionArrestCount = timesArrestedInSession;
+    this.announcedArrestedIds.clear();
+    this.noticeText = '';
+    this.noticeTimer = 0;
+    this.policeEventPlan = rollPoliceEvent(
+      (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0,
+      RACE_LENGTH_M
+    );
     audioEngine.stopRemoteEngines();
+    audioEngine.stopSiren();
 
     this.updateRigAppearance(this.playerRig, bikeId, riderStyle);
     this.playerRig.container.setScale(1.0);
-    this.playerRig.shadow.setVisible(true);
-    this.playerRig.headlightBeam.setVisible(true);
-    this.playerRig.headlightPool.setVisible(true);
+    this.setBikeRigVisible(this.playerRig, true);
     this.playerRig.rider.setVisible(true);
 
     this.player = createInitialPlayerRaceState();
@@ -1052,14 +1823,20 @@ class HighwayScene extends Phaser.Scene {
       this.aiRigs.set(r.id, this.createBikeRig(r.bikeId, r.riderStyle));
     }
 
+    this.physicsAccum = 0;
+    this.prevPlayerSnap = null;
+    this.prevAiSnaps.clear();
+    this.camZoom = 1.0;
+    this.playerSurgeX = 0;
     this.runElapsedSec = 0;
     this.hudEmitTimer = 0;
     this.scrollMeters = 0;
     this.monumentWorldX = 960;
-    this.calloutText = 'GO!';
-    this.calloutTimer = 1.0;
+    this.calloutText = releaseMessage || 'GO!';
+    this.calloutTimer = releaseMessage ? 3.2 : 1.0;
     this.mode = 'playing';
 
+    this.syncViewportCover();
     audioEngine.startEngine(bikeId);
     this.emitHud();
   }
@@ -1069,7 +1846,8 @@ class HighwayScene extends Phaser.Scene {
     riderStyle: RiderStyleId,
     upgrades: UpgradeLevels,
     raceStart: RaceStartPayload,
-    localPlayerId: string
+    localPlayerId: string,
+    timesArrestedInSession = 0
   ): void {
     this.raceMode = 'multiplayer';
     this.mpRaceLengthM = raceStart.raceLengthM || RACE_LENGTH_M;
@@ -1088,12 +1866,25 @@ class HighwayScene extends Phaser.Scene {
     this.clearAiRigs();
     this.clearBurnoutPools();
     this.clearAllInputs();
+    this.playerCrash = createIdleCrashState();
+    this.bumpCooldown = 0;
+    this.chaseState = null;
+    this.policePhase = 'idle';
+    this.policeEventTriggered = false;
+    this.sirenLeadTimer = 0;
+    this.arrestNotified = false;
+    this.sessionArrestCount = timesArrestedInSession;
+    this.announcedArrestedIds.clear();
+    this.noticeText = '';
+    this.noticeTimer = 0;
+    // Shared room seed guarantees every player in the room rolls the same police event & distance
+    const roomSeed = hashRoomSeed(`${raceStart.roomCode}:${raceStart.startAtServerMs}`);
+    this.policeEventPlan = rollPoliceEvent(roomSeed, this.mpRaceLengthM);
+    audioEngine.stopSiren();
 
     this.updateRigAppearance(this.playerRig, bikeId, riderStyle);
     this.playerRig.container.setScale(1.0);
-    this.playerRig.shadow.setVisible(true);
-    this.playerRig.headlightBeam.setVisible(true);
-    this.playerRig.headlightPool.setVisible(true);
+    this.setBikeRigVisible(this.playerRig, true);
     this.playerRig.rider.setVisible(true);
 
     this.player = createInitialPlayerRaceState();
@@ -1120,6 +1911,11 @@ class HighwayScene extends Phaser.Scene {
       this.remoteRigs.set(p.playerId, { rig, label });
     }
 
+    this.physicsAccum = 0;
+    this.prevPlayerSnap = null;
+    this.prevAiSnaps.clear();
+    this.camZoom = 1.0;
+    this.playerSurgeX = 0;
     this.runElapsedSec = 0;
     this.hudEmitTimer = 0;
     this.scrollMeters = 0;
@@ -1128,7 +1924,19 @@ class HighwayScene extends Phaser.Scene {
     this.calloutTimer = 1.2;
     this.mode = 'playing';
 
+    this.syncViewportCover();
     audioEngine.startEngine(bikeId);
+    this.emitHud();
+  }
+
+  public showRaceNotice(text: string, durationSec = 3.2): void {
+    this.noticeText = text;
+    this.noticeTimer = durationSec;
+    this.emitHud();
+  }
+
+  public setSirenEnabled(enabled: boolean): void {
+    audioEngine.setSirenEnabled(enabled);
     this.emitHud();
   }
 
@@ -1136,6 +1944,7 @@ class HighwayScene extends Phaser.Scene {
     this.mode = 'ended';
     this.mpMenuOpen = false;
     audioEngine.stopRemoteEngines();
+    audioEngine.stopSiren();
     audioEngine.stopEngine(true);
     audioEngine.playVictory();
     this.emitHud();
@@ -1149,19 +1958,74 @@ class HighwayScene extends Phaser.Scene {
     }
     if (paused && this.mode === 'playing') {
       this.mode = 'paused';
+      audioEngine.stopSiren();
       audioEngine.setRacePaused(true);
     } else if (!paused && this.mode === 'paused') {
       this.mode = 'playing';
       this.clearAllInputs();
+      if (!this.orientationPaused) {
+        audioEngine.startEngine(this.bikeId);
+        audioEngine.setRacePaused(false);
+      }
+    }
+  }
+
+  public setOrientationPaused(paused: boolean): void {
+    if (this.orientationPaused === paused) return;
+    this.orientationPaused = paused;
+    this.clearAllInputs();
+    if (paused) {
+      audioEngine.stopSiren();
+      audioEngine.setRacePaused(true);
+    } else if (this.mode === 'playing') {
       audioEngine.startEngine(this.bikeId);
       audioEngine.setRacePaused(false);
     }
   }
 
-  public update(_time: number, rawDeltaMs: number): void {
-    const dt = Math.min(rawDeltaMs / 1000, 0.05);
+  private capturePlayerSnap(): PlayerRenderSnap {
+    return {
+      distanceM: this.player.distanceM,
+      lanePos: this.player.lanePos,
+      wheelSpinRad: this.player.wheelSpinRad,
+      rearWheelSpinRad: this.player.rearWheelSpinRad,
+      wheelieAngle: this.player.wheelieAngle,
+      leanPitch: this.player.leanPitch,
+      suspensionOffset: this.player.suspensionOffset,
+      steerAngleDeg: this.player.steerAngleDeg,
+      riderLeanDeg: this.player.riderLeanDeg ?? 0,
+      laneRollDeg: this.player.laneRollDeg ?? 0,
+      speedKmh: this.player.speedKmh,
+    };
+  }
 
-    if (this.mode === 'garage' || this.mode === 'paused' || this.mode === 'ended') {
+  private captureAiSnaps(): void {
+    this.prevAiSnaps.clear();
+    for (const r of this.aiRacers) {
+      this.prevAiSnaps.set(r.id, {
+        id: r.id,
+        distanceM: r.distanceM,
+        lanePos: r.lanePos,
+        wheelSpinRad: r.wheelSpinRad,
+        wheelieAngle: r.wheelieAngle,
+        leanPitch: r.leanPitch ?? 0,
+        suspensionOffset: r.suspensionOffset ?? 0,
+        riderLeanDeg: r.riderLeanDeg ?? 0,
+        laneRollDeg: r.laneRollDeg ?? 0,
+        crashAngleDeg: r.crashAngleDeg ?? 0,
+        crashHeightPx: r.crashHeightPx ?? 0,
+      });
+    }
+  }
+
+  public update(_time: number, rawDeltaMs: number): void {
+    // Track rolling frame time for hidden FPS debug overlay
+    const clampedMs = Math.min(Math.max(rawDeltaMs, 0.5), 50);
+    this.avgFrameMs = this.avgFrameMs * 0.9 + clampedMs * 0.1;
+
+    const dt = Math.min(rawDeltaMs / 1000, MAX_FRAME_DT);
+
+    if (this.orientationPaused || this.mode === 'garage' || this.mode === 'paused' || this.mode === 'ended') {
       return;
     }
 
@@ -1174,6 +2038,10 @@ class HighwayScene extends Phaser.Scene {
     if (this.calloutTimer > 0) {
       this.calloutTimer = Math.max(0, this.calloutTimer - dt);
       if (this.calloutTimer === 0) this.calloutText = '';
+    }
+    if (this.noticeTimer > 0) {
+      this.noticeTimer = Math.max(0, this.noticeTimer - dt);
+      if (this.noticeTimer === 0) this.noticeText = '';
     }
 
     const input: InputState =
@@ -1220,17 +2088,147 @@ class HighwayScene extends Phaser.Scene {
           };
 
     const stats = computeBikeStats(this.bikeId, this.upgrades);
-    stepPlayerRacePhysics(this.player, input, stats, dt);
+    const isArresting = this.policePhase === 'arresting' || this.policePhase === 'arrested';
 
-    if (this.raceMode === 'single') {
-      stepAiRacers(this.aiRacers, this.player, dt);
-    } else {
+    // Fixed-timestep 1/120 s physics accumulator with render interpolation snapshots
+    this.physicsAccum += dt;
+    let steps = 0;
+    const maxSteps = 8;
+
+    while (this.physicsAccum >= FIXED_DT && steps < maxSteps) {
+      this.prevPlayerSnap = this.capturePlayerSnap();
+      this.captureAiSnaps();
+      this.physicsAccum -= FIXED_DT;
+      steps++;
+
+      // 1. Player physics & crash state (enabled in ALL modes: RACE and ONLINE)
+      if (isArresting && this.chaseState) {
+        this.player.speedMps = Math.max(0, this.player.speedMps - 28 * FIXED_DT);
+        this.player.speedKmh = Math.round(this.player.speedMps * 3.6);
+        this.player.distanceM += this.player.speedMps * FIXED_DT;
+        this.player.isBraking = this.player.speedMps > 0.5;
+        this.player.isWheelie = false;
+        this.player.wheelieAngle = Math.max(0, this.player.wheelieAngle - 90 * FIXED_DT);
+        stepPoliceVans(this.chaseState, this.player, FIXED_DT);
+        this.chaseState.arrestTimer = Math.max(0, this.chaseState.arrestTimer - FIXED_DT);
+        audioEngine.updateSiren(1, true, FIXED_DT);
+
+        if (this.chaseState.arrestTimer <= 0 && !this.arrestNotified) {
+          this.arrestNotified = true;
+          this.policePhase = 'arrested';
+          this.chaseState.arrestPhase = 'arrested';
+          this.mode = 'ended';
+          audioEngine.stopSiren();
+          audioEngine.stopRemoteEngines();
+          audioEngine.stopEngine(true);
+          if (this.raceMode === 'multiplayer') {
+            multiplayerClient.notifyArrested(this.player);
+          }
+          this.emitHud();
+          this.callbacks.onArrested?.({
+            bikeId: this.bikeId,
+            distanceSurvivedM: Math.round(this.player.distanceM),
+            topSpeedKmh: this.player.topSpeedKmh,
+            timesArrested: this.chaseState.timesArrested,
+            elapsedSec: Number(this.runElapsedSec.toFixed(1)),
+          });
+          return;
+        }
+      } else {
+        if (this.playerCrash.active) {
+          stepPlayerCrash(this.playerCrash, this.player, FIXED_DT);
+        } else {
+          // Allow backward wheelie flip crash in ALL modes
+          stepPlayerRacePhysics(this.player, input, stats, FIXED_DT, true);
+        }
+
+        if (this.raceMode === 'single') {
+          stepAiRacers(this.aiRacers, this.player, FIXED_DT);
+          const hit = checkAiRaceCollisions(
+            this.playerCrash,
+            this.player,
+            this.aiRacers,
+            this.bumpCooldown,
+            FIXED_DT
+          );
+          this.bumpCooldown = hit.nextBumpCooldown;
+          this.handleCollisionFeedback(hit.type, hit.impactXOffsetM, hit.impactLane, hit.reason);
+        } else {
+          const hit = checkRemoteRaceCollisions(
+            this.playerCrash,
+            this.player,
+            this.mpRemotes.filter((r) => !r.arrested),
+            this.bumpCooldown,
+            FIXED_DT
+          );
+          this.bumpCooldown = hit.nextBumpCooldown;
+          this.handleCollisionFeedback(hit.type, hit.impactXOffsetM, hit.impactLane, hit.reason);
+        }
+
+        // 2. Random Police Event inside ANY race (single or multiplayer, max 1 per race)
+        if (this.policePhase === 'idle' && !this.policeEventTriggered && this.policeEventPlan.active) {
+          const sirenLeadDistM = Math.max(40, this.player.speedMps * POLICE_SIREN_LEAD_SEC);
+          if (this.player.distanceM >= this.policeEventPlan.triggerDistanceM - sirenLeadDistM) {
+            this.policeEventTriggered = true;
+            this.policePhase = 'siren_incoming';
+            this.sirenLeadTimer = POLICE_SIREN_LEAD_SEC;
+            this.calloutText = '🚨 الشرطة قادمة!';
+            this.calloutTimer = 2.6;
+          }
+        } else if (this.policePhase === 'siren_incoming') {
+          this.sirenLeadTimer = Math.max(0, this.sirenLeadTimer - FIXED_DT);
+          const progress = 1 - this.sirenLeadTimer / POLICE_SIREN_LEAD_SEC;
+          audioEngine.updateSiren(0.2 + progress * 0.55, true, FIXED_DT);
+          if (this.sirenLeadTimer <= 0) {
+            this.policePhase = 'chasing';
+            this.chaseState = createInitialChaseStateAt(
+              this.sessionArrestCount,
+              this.player.distanceM,
+              this.player.lanePos,
+              this.player.speedMps
+            );
+            this.policeVanRigs = [this.createPoliceVanRig(), this.createPoliceVanRig()];
+            this.calloutText = 'اهرب من الشرطة!';
+            this.calloutTimer = 1.8;
+          }
+        } else if (this.policePhase === 'chasing' && this.chaseState) {
+          this.chaseState.crash = this.playerCrash;
+          stepPoliceVans(this.chaseState, this.player, FIXED_DT);
+          const bustedNow = checkBustedCondition(this.chaseState, this.player, FIXED_DT);
+          if (bustedNow) {
+            this.policePhase = 'arresting';
+            this.calloutText = 'قف! الشرطة قبضت عليك';
+            this.calloutTimer = 3.0;
+            audioEngine.updateSiren(1, true, FIXED_DT);
+          } else {
+            const proximity = Math.max(0, Math.min(1, 1 - this.chaseState.nearestPoliceDistM / 95));
+            audioEngine.updateSiren(proximity, true, FIXED_DT);
+          }
+        }
+      }
+
+      if (this.player.justTouchedDownStrength > 0) {
+        audioEngine.playTouchdown(this.player.justTouchedDownStrength);
+      }
+    }
+
+    this.lastStepsPerFrame = steps;
+    const alpha = Math.max(0, Math.min(1, this.physicsAccum / FIXED_DT));
+
+    // Multiplayer network sync once per render frame
+    if (this.raceMode === 'multiplayer' && !isArresting) {
       multiplayerClient.sendMotionUpdate(
         this.player,
         input.throttle ?? 0,
         input.brakePressure ?? 0
       );
       this.mpRemotes = multiplayerClient.getInterpolatedRemotes(dt);
+      for (const r of this.mpRemotes) {
+        if (r.arrested && !this.announcedArrestedIds.has(r.playerId)) {
+          this.announcedArrestedIds.add(r.playerId);
+          this.showRaceNotice(`${r.nickname} تم القبض عليه 🚔`, 3.5);
+        }
+      }
       audioEngine.updateRemoteEngines(
         this.mpRemotes.map((r) => ({
           bikeId: r.bikeId,
@@ -1253,14 +2251,13 @@ class HighwayScene extends Phaser.Scene {
       );
     }
 
-    if (this.player.justTouchedDownStrength > 0) {
-      audioEngine.playTouchdown(this.player.justTouchedDownStrength);
-    }
-
     audioEngine.updateEngine({
       speedKmh: this.player.speedKmh,
       maxSpeedKmh: stats.maxSpeedKmh,
-      throttle: Math.max(input.throttle ?? 0, this.player.throttleRamp * 0.85),
+      throttle:
+        this.playerCrash.active || isArresting
+          ? 0
+          : Math.max(input.throttle ?? 0, this.player.throttleRamp * 0.85),
       brakePressure: Math.max(input.brakePressure ?? 0, this.player.brakeRamp),
       isWheelie: this.player.isWheelie,
       isBurnout: this.player.isBurnout,
@@ -1269,19 +2266,42 @@ class HighwayScene extends Phaser.Scene {
       active: true,
     });
 
-    this.scrollMeters = this.player.distanceM;
-    this.renderHighwayWorld(dt);
+    const pPrev = this.prevPlayerSnap;
+    const renderPlayer: PlayerRenderSnap = pPrev
+      ? {
+          distanceM: lerpNum(pPrev.distanceM, this.player.distanceM, alpha),
+          lanePos: lerpNum(pPrev.lanePos, this.player.lanePos, alpha),
+          wheelSpinRad: lerpAngleRad(pPrev.wheelSpinRad, this.player.wheelSpinRad, alpha),
+          rearWheelSpinRad: lerpAngleRad(pPrev.rearWheelSpinRad, this.player.rearWheelSpinRad, alpha),
+          wheelieAngle: lerpNum(pPrev.wheelieAngle, this.player.wheelieAngle, alpha),
+          leanPitch: lerpNum(pPrev.leanPitch, this.player.leanPitch, alpha),
+          suspensionOffset: lerpNum(pPrev.suspensionOffset, this.player.suspensionOffset, alpha),
+          steerAngleDeg: lerpNum(pPrev.steerAngleDeg, this.player.steerAngleDeg, alpha),
+          riderLeanDeg: lerpNum(pPrev.riderLeanDeg, this.player.riderLeanDeg ?? 0, alpha),
+          laneRollDeg: lerpNum(pPrev.laneRollDeg, this.player.laneRollDeg ?? 0, alpha),
+          speedKmh: lerpNum(pPrev.speedKmh, this.player.speedKmh, alpha),
+        }
+      : this.capturePlayerSnap();
+
+    this.scrollMeters = renderPlayer.distanceM;
+    this.renderHighwayWorld(dt, renderPlayer, alpha);
     this.stepBurnoutPools(dt, this.player.speedMps);
 
     if (this.raceMode === 'single') {
-      if (this.player.distanceM >= RACE_LENGTH_M) {
+      if (this.player.distanceM >= RACE_LENGTH_M && !isArresting) {
         this.finishRace();
         return;
       }
-    } else if (this.player.distanceM >= this.mpRaceLengthM && !this.mpFinishNotified) {
+    } else if (
+      this.raceMode === 'multiplayer' &&
+      this.player.distanceM >= this.mpRaceLengthM &&
+      !this.mpFinishNotified &&
+      !isArresting
+    ) {
       this.mpFinishNotified = true;
       this.calloutText = 'FINISHED!';
       this.calloutTimer = 4.0;
+      audioEngine.stopSiren();
       multiplayerClient.notifyFinish(
         Number(this.runElapsedSec.toFixed(2)),
         this.player.topSpeedKmh,
@@ -1289,130 +2309,230 @@ class HighwayScene extends Phaser.Scene {
       );
     }
 
+    // Throttle HUD text updates to 10 Hz (0.10 s)
     this.hudEmitTimer += dt;
-    if (this.hudEmitTimer >= 0.08) {
-      this.hudEmitTimer = 0;
+    if (this.hudEmitTimer >= HUD_EMIT_INTERVAL_SEC) {
+      this.hudEmitTimer -= HUD_EMIT_INTERVAL_SEC;
       this.emitHud();
     }
   }
 
   private updateShowcase(_dt: number): void {
-    // Showcase sits cleanly inside the indoor garage room matching reference composition
-    this.player.suspensionOffset = Math.sin(this.time.now * 0.003) * 0.5;
+    // Subtle 1 px idle engine vibration + breathing suspension in garage home screen
+    const idleVib = Math.sin(this.time.now * 0.045) * 0.65;
+    this.player.suspensionOffset = Math.sin(this.time.now * 0.003) * 0.45 + idleVib;
     this.playerRig.chassis.y =
-      -BIKE_RIG_SPECS[this.bikeId].rearY * RACE_CHASSIS_SCALE + this.player.suspensionOffset * 0.4;
+      -BIKE_RIG_SPECS[this.bikeId].rearY * RACE_CHASSIS_SCALE + this.player.suspensionOffset * 0.45;
   }
 
-  private renderHighwayWorld(dt: number): void {
-    // Showcase always presents sunny Mediterranean Coastal + Algiers Maqam Echahid vista;
-    // Active race transitions continuously across all 5 Algerian zones & Day -> Night cycle!
-    const envDistance = this.mode === 'showcase' ? 280 : this.player.distanceM;
+  private renderHighwayWorld(dt: number, rp: PlayerRenderSnap, interpAlpha: number): void {
+    // Active race transitions continuously across all 5 Algerian zones & Day -> Night cycle
+    const envDistance = this.mode === 'showcase' ? 280 : rp.distanceM;
     const env = computeEnvironmentState(envDistance, RACE_LENGTH_M);
+    const bikeTint = computeBikeTint(env);
+    const { left, width } = this.getViewBounds();
 
     // 1. Sky & Day/Night transitions
     this.skySunset.setAlpha(env.sunsetAlpha + env.afternoonFactor * 0.24);
     this.skyTwilight.setAlpha(env.twilightAlpha);
     this.skyNight.setAlpha(env.nightAlpha);
     this.moonStars.setAlpha(env.starAlpha);
-    this.sunGlow.setY(env.sunY).setAlpha(env.sunAlpha);
+    this.sunGlow.setY(56 + (env.sunY - 92) * 0.62).setAlpha(env.sunAlpha);
     this.cloudTile.setAlpha(0.95 - env.nightAlpha * 0.65);
-    this.cloudTile.tilePositionX += (12 + this.player.speedMps * 0.45) * dt;
 
-    // 2. Parallax Algerian Landscape Zones
-    const bgOffset = this.scrollMeters * (PIXELS_PER_METER * 0.22);
-    const midOffset = this.scrollMeters * (PIXELS_PER_METER * 0.48);
-
-    this.coastalTile.setAlpha(env.coastalAlpha).tilePositionX = bgOffset;
-    this.algiersTile.setAlpha(env.algiersAlpha).tilePositionX = bgOffset * 1.08;
+    // 2. Single master scrollMeters drives ALL parallax layers consistently
+    const roadPx = this.scrollMeters * PIXELS_PER_METER;
+    this.cloudTile.tilePositionX = roadPx * 0.04 + this.runElapsedSec * 12;
+    this.coastalTile.setAlpha(env.coastalAlpha).tilePositionX = roadPx * 0.11;
+    this.algiersTile.setAlpha(env.algiersAlpha).tilePositionX = roadPx * 0.24;
     this.algiersLightsTile
       .setAlpha(env.algiersAlpha * env.cityWindowIntensity)
-      .tilePositionX = bgOffset * 1.08;
-    this.forestTile.setAlpha(env.forestAlpha).tilePositionX = midOffset * 0.9;
-    this.ruralTile.setAlpha(env.ruralAlpha).tilePositionX = midOffset * 0.85;
-    this.modernTile.setAlpha(env.modernAlpha).tilePositionX = midOffset * 1.05;
+      .tilePositionX = roadPx * 0.24;
+    this.bridgeTile.setAlpha(Math.max(0.28, env.coastalAlpha * 0.72 + env.algiersAlpha * 0.65)).tilePositionX =
+      roadPx * 0.40;
+    this.forestTile.setAlpha(env.forestAlpha).tilePositionX = roadPx * 0.36;
+    this.ruralTile.setAlpha(env.ruralAlpha).tilePositionX = roadPx * 0.34;
+    this.modernTile.setAlpha(env.modernAlpha).tilePositionX = roadPx * 0.44;
 
     // Algiers Maqam Echahid passing across coastal/Algiers skyline vista
-    this.monumentWorldX -= this.player.speedMps * 2.4 * dt;
-    if (this.monumentWorldX < -180) {
-      this.monumentWorldX = GAME_WIDTH + 440;
+    this.monumentWorldX -= this.player.speedMps * 2.6 * dt;
+    if (this.monumentWorldX < left - 200) {
+      this.monumentWorldX = left + width + 440;
     }
     const maqamAlpha = Math.max(env.coastalAlpha * 0.85, env.algiersAlpha);
     this.maqamMonument.setX(this.monumentWorldX).setAlpha(maqamAlpha);
 
-    // Subtle atmospheric dusk/night darkening
+    // Subtle atmospheric dusk/night darkening + edge vignette strength
     this.skyAmbientOverlay.setAlpha(env.ambientDarkness * 0.72);
     this.roadAmbientOverlay.setAlpha(env.ambientDarkness);
+    this.vignetteOverlay.setAlpha(0.58 + env.nightAlpha * 0.22);
 
-    // 3. Roadside Guardrail, Streetlights & 4-Lane Asphalt Scrolling
-    const roadPx = this.scrollMeters * PIXELS_PER_METER;
+    // 3. Roadside Guardrail, Streetlights, 4-Lane Asphalt & Fast Foreground Kerb
     this.barrierTile.tilePositionX = roadPx * 0.78;
     this.streetlampTile.tilePositionX = roadPx * 0.78;
     this.highwayTile.tilePositionX = roadPx;
+    this.foregroundKerbTile.tilePositionX = roadPx * 1.28;
 
-    // Align warm streetlamp illumination cones with the scrolling streetlamp poles (every 320px at x=140, 460)
-    const lampScroll = (roadPx * 0.78) % 320;
+    // Align warm streetlamp illumination cones with the scrolling streetlamp poles (every 320px)
+    const lampScroll = ((roadPx * 0.78) % 320 + 320) % 320;
+    const spanStart = Math.floor((left - 160) / 320) * 320;
     for (let i = 0; i < this.streetlampGlows.length; i++) {
-      let lx = i * 320 + 186 - lampScroll;
-      if (lx < -160) lx += 1280;
+      const lx = spanStart + i * 320 + 186 - lampScroll;
       this.streetlampGlows[i]
         .setX(lx)
         .setAlpha(env.streetLightIntensity * (0.45 + env.modernAlpha * 0.35));
     }
 
-    // 4. Wind / Speed Streak Lines
-    this.speedLinesGfx.clear();
-    const speedIntensity = Math.max(0, Math.min(1, (this.player.speedKmh - 60) / 100));
-    if (speedIntensity > 0.05) {
-      for (const line of this.speedLines) {
-        line.x -= (340 + this.player.speedMps * 28) * line.speedMult * dt;
-        if (line.x < -line.len - 40) {
-          line.x = GAME_WIDTH + 40;
-        }
-        this.speedLinesGfx.fillStyle(0xffffff, line.alpha * speedIntensity);
-        this.speedLinesGfx.fillRect(line.x, line.y, line.len, 2.5);
+    // 4. Pooled Speed Lines & Wind Particles (activate strongly above ~150 km/h)
+    const lineIntensity = Math.max(0, Math.min(1, (rp.speedKmh - 85) / 85));
+    const windIntensity = Math.max(0, Math.min(1, (rp.speedKmh - 145) / 65));
+    for (const line of this.speedLines) {
+      const activeAlpha = line.isWindDust ? windIntensity : lineIntensity;
+      if (activeAlpha <= 0.02) {
+        line.rect.setAlpha(0);
+        continue;
       }
+      line.x -= (380 + this.player.speedMps * 30) * line.speedMult * dt;
+      if (line.x < left - line.len - 40) {
+        line.x = left + width + 40;
+      }
+      line.rect.setPosition(line.x, line.y).setAlpha(line.baseAlpha * activeAlpha);
     }
 
-    // 5. Render Player Motorcycle & Rider (Zoomed-in in playing mode: ~35-42% screen width)
+    // High-speed camera zoom-out (1.00 -> 0.95) & subtle high-speed micro-shake
+    const speedRatio01 = Math.max(0, Math.min(1, (rp.speedKmh - 70) / 170));
+    const targetZoom = 1.0 - speedRatio01 * 0.05;
+    this.camZoom += (targetZoom - this.camZoom) * Math.min(1, 5.5 * dt);
+    const shakeAmp = Math.max(0, (rp.speedKmh - 140) / 90) * 1.4;
+    this.camShakeX = shakeAmp > 0 ? Math.sin(this.time.now * 0.051) * shakeAmp : 0;
+    this.camShakeY = shakeAmp > 0 ? Math.cos(this.time.now * 0.067) * shakeAmp * 0.8 : 0;
+    this.cameras.main
+      .setZoom(this.camZoom)
+      .setScroll(this.baseScrollX + this.camShakeX, this.baseScrollY + this.camShakeY);
+
+    // 5. Render Player Motorcycle & Rider (forward surge on accel, back on brake)
     const rigScale = 1.0;
-    const speedSurge = Math.min(68, Math.max(0, (this.player.speedKmh - 36) * 0.42));
-    const playerScreenX = PLAYER_BASE_X + speedSurge;
+    const isChaseActive =
+      (this.policePhase === 'chasing' || this.policePhase === 'arresting' || this.policePhase === 'arrested') &&
+      Boolean(this.chaseState);
+    const isChaseArrest = this.policePhase === 'arresting' || this.policePhase === 'arrested';
+    const targetSurge =
+      Math.min(58, Math.max(0, (rp.speedKmh - 36) * 0.34)) +
+      this.player.throttleRamp * 22 -
+      this.player.brakeRamp * 28;
+    this.playerSurgeX += (targetSurge - this.playerSurgeX) * Math.min(1, 6.5 * dt);
+
+    const playerScreenX = isChaseArrest
+      ? 550
+      : isChaseActive
+        ? 645 + this.playerSurgeX * 0.42
+        : PLAYER_BASE_X + this.playerSurgeX;
+
+    const idleVibPx = rp.speedKmh < 10 ? Math.sin(this.time.now * 0.05) * 0.9 : 0;
+    const crashAngle = this.playerCrash.active ? this.playerCrash.angleDeg : rp.leanPitch;
+    const crashLift = this.playerCrash.active ? -this.playerCrash.heightPx : 0;
+    const playerAlpha =
+      this.playerCrash.active && this.playerCrash.timer < 0.65
+        ? Math.sin(this.time.now * 0.032) > 0
+          ? 0.95
+          : 0.38
+        : 1;
+
+    let crashRiderPose: {
+      x: number;
+      y: number;
+      angleDeg: number;
+      lanePos: number;
+      alpha: number;
+    } | null = null;
+    if (this.playerCrash.active) {
+      const rLane = Math.max(0, Math.min(3, rp.lanePos + (this.playerCrash.riderLaneOffset ?? 0)));
+      const rGroundY = LANE_Y[0] + rLane * LANE_SPACING + 16;
+      crashRiderPose = {
+        x: playerScreenX + 80 + (this.playerCrash.riderOffsetX ?? 0),
+        y: rGroundY - (this.playerCrash.riderOffsetY ?? 0) - 24,
+        angleDeg: this.playerCrash.riderAngleDeg ?? 0,
+        lanePos: rLane,
+        alpha: playerAlpha,
+      };
+    }
 
     this.positionBikeRig(
       this.playerRig,
       playerScreenX,
-      this.player.lanePos,
-      this.player.wheelSpinRad,
-      this.player.wheelieAngle,
-      this.player.leanPitch,
-      this.player.suspensionOffset,
+      rp.lanePos,
+      rp.wheelSpinRad,
+      this.playerCrash.active ? 0 : rp.wheelieAngle,
+      crashAngle,
+      rp.suspensionOffset + crashLift + idleVibPx,
       2,
-      this.player.speedKmh,
+      rp.speedKmh,
       env.headlightIntensity,
       this.player.isBraking,
-      this.player.steerAngleDeg,
+      rp.steerAngleDeg,
       rigScale,
-      this.player.rearWheelSpinRad
+      rp.rearWheelSpinRad,
+      {
+        riderLeanDeg: rp.riderLeanDeg,
+        laneRollDeg: rp.laneRollDeg,
+        tintColor: bikeTint,
+        alpha: playerAlpha,
+        airHeightPx: this.playerCrash.active ? this.playerCrash.heightPx : 0,
+        isBurnout: this.player.isBurnout,
+        crashRiderPose,
+      }
     );
+    if (!this.playerCrash.active) {
+      this.playerRig.rider.setVisible(true);
+    }
 
-    if (this.player.isBurnout) {
+    // Tire smoke/dust on burnout, hard accel, braking, wheelie & crash scraping
+    const groundYPlayer = LANE_Y[0] + rp.lanePos * LANE_SPACING + 18;
+    if (this.playerCrash.active && this.playerCrash.heightPx < 8 && this.player.speedMps > 2.5) {
+      this.crashSparkAccum += dt * 26;
+      while (this.crashSparkAccum >= 1) {
+        this.crashSparkAccum -= 1;
+        this.emitCrashSparks(playerScreenX + 85, groundYPlayer - 8, rp.lanePos, 2);
+      }
+      this.tireDustAccum += dt * 16;
+      while (this.tireDustAccum >= 1) {
+        this.tireDustAccum -= 1;
+        this.emitBurnoutSmoke(playerScreenX + 40, groundYPlayer, rp.lanePos, 0.36, this.player.speedMps);
+      }
+    } else if (this.player.isBurnout) {
       this.burnoutEmitAccum += dt * (26 + this.player.burnoutIntensity * 20);
       while (this.burnoutEmitAccum >= 1) {
         this.burnoutEmitAccum -= 1;
-        const groundY = LANE_Y[0] + this.player.lanePos * LANE_SPACING + 18;
         this.emitBurnoutSmoke(
           playerScreenX,
-          groundY,
-          this.player.lanePos,
+          groundYPlayer,
+          rp.lanePos,
           this.player.burnoutIntensity,
           this.player.speedMps
         );
       }
     } else {
       this.burnoutEmitAccum = 0;
+      const emitDustRate =
+        this.player.isBraking && rp.speedKmh > 25
+          ? 12 * Math.max(0.4, this.player.brakeRamp)
+          : this.player.throttleRamp > 0.72 && rp.speedKmh < 110
+            ? 8
+            : this.player.isWheelie
+              ? 6
+              : 0;
+      if (emitDustRate > 0) {
+        this.tireDustAccum += dt * emitDustRate;
+        while (this.tireDustAccum >= 1) {
+          this.tireDustAccum -= 1;
+          this.emitBurnoutSmoke(playerScreenX - 6, groundYPlayer, rp.lanePos, 0.24, this.player.speedMps);
+        }
+      } else {
+        this.tireDustAccum = 0;
+      }
     }
 
-    // 6. Position AI Rivals (singleplayer) or Synchronized Remote Players (multiplayer)
+    // 6. Position AI Rivals (singleplayer) or Remote Players (multiplayer)
     if (this.raceMode === 'multiplayer' && this.mode === 'playing') {
       for (const remote of this.mpRemotes) {
         const entry = this.remoteRigs.get(remote.playerId);
@@ -1421,12 +2541,9 @@ class HighwayScene extends Phaser.Scene {
         if (rig.bikeId !== remote.bikeId || rig.riderStyle !== remote.riderStyle) {
           this.updateRigAppearance(rig, remote.bikeId, remote.riderStyle);
         }
-        const relX = playerScreenX + (remote.distanceM - this.player.distanceM) * PIXELS_PER_METER;
-        const visible = relX > -460 && relX < GAME_WIDTH + 460;
-        rig.container.setVisible(visible);
-        rig.shadow.setVisible(visible);
-        rig.headlightBeam.setVisible(visible);
-        rig.headlightPool.setVisible(visible);
+        const relX = playerScreenX + (remote.distanceM - rp.distanceM) * PIXELS_PER_METER;
+        const visible = !remote.arrested && relX > left - 460 && relX < left + width + 460;
+        this.setBikeRigVisible(rig, visible);
         label.setVisible(visible);
 
         if (visible) {
@@ -1444,7 +2561,11 @@ class HighwayScene extends Phaser.Scene {
             remote.isBraking,
             remote.steerAngleDeg,
             rigScale,
-            remote.rearWheelSpinRad
+            remote.rearWheelSpinRad,
+            {
+              tintColor: bikeTint,
+              isBurnout: remote.isBurnout,
+            }
           );
           if (remote.isBurnout && Math.random() < 0.45) {
             const groundY = LANE_Y[0] + remote.lanePos * LANE_SPACING + 18;
@@ -1464,28 +2585,92 @@ class HighwayScene extends Phaser.Scene {
       for (const r of this.aiRacers) {
         const rig = this.aiRigs.get(r.id);
         if (!rig) continue;
-        const relX = playerScreenX + (r.distanceM - this.player.distanceM) * PIXELS_PER_METER;
-        const visible = relX > -460 && relX < GAME_WIDTH + 460;
-        rig.container.setVisible(visible);
-        rig.shadow.setVisible(visible);
-        rig.headlightBeam.setVisible(visible);
-        rig.headlightPool.setVisible(visible);
+        const prev = this.prevAiSnaps.get(r.id);
+        const rDist = prev ? lerpNum(prev.distanceM, r.distanceM, interpAlpha) : r.distanceM;
+        const rLane = prev ? lerpNum(prev.lanePos, r.lanePos, interpAlpha) : r.lanePos;
+        const rSpin = prev ? lerpAngleRad(prev.wheelSpinRad, r.wheelSpinRad, interpAlpha) : r.wheelSpinRad;
+        const rWheelie = prev ? lerpNum(prev.wheelieAngle, r.wheelieAngle, interpAlpha) : r.wheelieAngle;
+        const rPitch = prev ? lerpNum(prev.leanPitch, r.leanPitch ?? 0, interpAlpha) : r.leanPitch ?? 0;
+        const rSusp = prev
+          ? lerpNum(prev.suspensionOffset, r.suspensionOffset ?? 0, interpAlpha)
+          : r.suspensionOffset ?? 0;
+        const rRiderLean = prev
+          ? lerpNum(prev.riderLeanDeg, r.riderLeanDeg ?? 0, interpAlpha)
+          : r.riderLeanDeg ?? 0;
+        const rRoll = prev ? lerpNum(prev.laneRollDeg, r.laneRollDeg ?? 0, interpAlpha) : r.laneRollDeg ?? 0;
+
+        const relX = playerScreenX + (rDist - rp.distanceM) * PIXELS_PER_METER;
+        const visible = relX > left - 460 && relX < left + width + 460;
+        this.setBikeRigVisible(rig, visible);
         if (visible) {
           this.positionBikeRig(
             rig,
             relX,
-            r.lanePos,
-            r.wheelSpinRad,
-            r.wheelieAngle,
-            1.5,
-            Math.sin(r.suspensionPhase) * 1.3,
+            rLane,
+            rSpin,
+            r.crashed ? 0 : rWheelie,
+            r.crashed ? r.crashAngleDeg ?? 0 : rPitch,
+            r.crashed ? -(r.crashHeightPx ?? 0) : rSusp,
             0,
             r.speedMps * 3.6,
             env.headlightIntensity,
             false,
             0,
-            rigScale
+            rigScale,
+            rSpin,
+            {
+              riderLeanDeg: rRiderLean,
+              laneRollDeg: rRoll,
+              tintColor: bikeTint,
+              airHeightPx: r.crashed ? r.crashHeightPx ?? 0 : 0,
+            }
           );
+        }
+      }
+    }
+
+    // 6b. Render the two Algerian police Sprinter vans when the random police event is active
+    if (isChaseActive && this.chaseState) {
+      const chase = this.chaseState;
+      const nightFactor = Math.max(env.nightAlpha, env.twilightAlpha * 0.7);
+      const flashWave = Math.sin(this.time.now * 0.017) * 0.5 + 0.5;
+      const beaconFlash = flashWave > 0.5 ? 1 : 0.16;
+
+      for (let i = 0; i < chase.vans.length; i++) {
+        const van = chase.vans[i];
+        const rig = this.policeVanRigs[i];
+        if (!rig) continue;
+        let rearAxleX: number;
+        if (isChaseArrest) {
+          rearAxleX = i === 0 ? playerScreenX + 415 : playerScreenX - 565;
+        } else {
+          const gapBehindM = rp.distanceM - van.distanceM;
+          const bumperClearancePx = gapBehindM * 14 + (i === 1 ? 75 : 18);
+          const vanRearToFrontBumper = (POLICE_VAN_BODY_W - POLICE_VAN_REAR_WHEEL_X) * POLICE_VAN_SCALE;
+          rearAxleX = playerScreenX - 88 - vanRearToFrontBumper - bumperClearancePx;
+        }
+        const bounce = Math.sin(van.suspensionPhase) * (van.speedMps > 2 ? 2.6 : 0.8);
+        const phaseOffset = i === 0 ? beaconFlash : 1 - beaconFlash * 0.82;
+        this.positionPoliceVanRig(
+          rig,
+          rearAxleX,
+          van.lanePos,
+          van.wheelSpinRad,
+          bounce,
+          env.headlightIntensity,
+          van.isBraking,
+          phaseOffset,
+          nightFactor,
+          bikeTint
+        );
+
+        if (van.isBraking && van.speedMps > 3 && rearAxleX > left - 300 && rearAxleX < left + width + 200) {
+          this.policeBrakeSmokeAccum += dt * 16;
+          if (this.policeBrakeSmokeAccum >= 1) {
+            this.policeBrakeSmokeAccum -= 1;
+            const groundY = LANE_Y[0] + van.lanePos * LANE_SPACING + 20;
+            this.emitBurnoutSmoke(rearAxleX, groundY, van.lanePos, 0.52, van.speedMps);
+          }
         }
       }
     }
@@ -1493,19 +2678,41 @@ class HighwayScene extends Phaser.Scene {
     // 7. Finish Line Checkered Strip
     if (this.mode === 'playing') {
       const targetLength = this.raceMode === 'multiplayer' ? this.mpRaceLengthM : RACE_LENGTH_M;
-      const finishScreenX = playerScreenX + (targetLength - this.player.distanceM) * PIXELS_PER_METER;
-      if (finishScreenX > -80 && finishScreenX < GAME_WIDTH + 80) {
+      const finishScreenX = playerScreenX + (targetLength - rp.distanceM) * PIXELS_PER_METER;
+      if (finishScreenX > left - 80 && finishScreenX < left + width + 80) {
         this.finishLineGfx.setVisible(true);
-        this.finishLineGfx.setPosition(finishScreenX, 418);
+        this.finishLineGfx.setPosition(finishScreenX, 317);
       } else {
         this.finishLineGfx.setVisible(false);
       }
     }
   }
 
+  private handleCollisionFeedback(
+    type: 'none' | 'bump' | 'crash',
+    impactXOffsetM: number,
+    impactLane: number,
+    reason: 'collision' | 'wheelie_flip' | 'none'
+  ): void {
+    if (type === 'crash') {
+      audioEngine.playCrash();
+      this.cameras.main.shake(280, 0.014);
+      const speedSurge = Math.min(68, Math.max(0, (this.player.speedKmh - 36) * 0.42));
+      const baseX = this.policePhase === 'chasing' ? 645 + speedSurge * 0.42 : PLAYER_BASE_X + speedSurge;
+      const impactX = baseX + impactXOffsetM * PIXELS_PER_METER + 140;
+      const impactY = LANE_Y[0] + impactLane * LANE_SPACING - 10;
+      this.emitCrashSparks(impactX, impactY, impactLane, 28);
+      this.calloutText = reason === 'wheelie_flip' ? 'انقلبت!' : 'حادث!';
+      this.calloutTimer = 1.6;
+    } else if (type === 'bump') {
+      this.cameras.main.shake(90, 0.004);
+    }
+  }
+
   private finishRace(): void {
     this.mode = 'ended';
     audioEngine.stopRemoteEngines();
+    audioEngine.stopSiren();
     audioEngine.stopEngine(true);
     audioEngine.playVictory();
     this.emitHud();
@@ -1539,7 +2746,7 @@ class HighwayScene extends Phaser.Scene {
       totalRacers = 1 + this.remoteRigs.size;
       let ahead = 0;
       for (const remote of this.mpRemotes) {
-        if (remote.distanceM > this.player.distanceM) ahead++;
+        if (!remote.arrested && remote.distanceM > this.player.distanceM) ahead++;
       }
       position = ahead + 1;
     } else {
@@ -1556,6 +2763,12 @@ class HighwayScene extends Phaser.Scene {
             ? 'WHEELIE!'
             : '';
 
+    const policeActive =
+      this.policePhase === 'chasing' ||
+      this.policePhase === 'arresting' ||
+      this.policePhase === 'arrested';
+    const distM = this.chaseState ? Math.max(0, Math.round(this.chaseState.nearestPoliceDistM)) : undefined;
+
     this.callbacks.onHudUpdate({
       speedKmh: this.player.speedKmh,
       maxDialKmh: stats.maxDialKmh,
@@ -1568,6 +2781,17 @@ class HighwayScene extends Phaser.Scene {
       isWheelie: this.player.isWheelie,
       wheelieScore: Math.round(this.player.wheelieScore),
       calloutText: callout,
+      isPoliceChase: policeActive,
+      policeEventPhase: this.policePhase,
+      policeDistanceM: distM,
+      policeAlertActive:
+        this.policePhase === 'siren_incoming' ||
+        (policeActive && ((distM ?? 99) <= POLICE_ALERT_RANGE_M || this.policePhase !== 'chasing')),
+      sirenMuted: !audioEngine.isSirenEnabled(),
+      isCrashed: this.playerCrash.active,
+      arrestPhase: this.chaseState?.arrestPhase ?? 'none',
+      timesArrested: this.chaseState?.timesArrested ?? this.sessionArrestCount,
+      noticeText: this.noticeTimer > 0 ? this.noticeText : '',
     });
   }
 }
@@ -1585,17 +2809,22 @@ export class FxMotoPhaserController {
       parent,
       width: GAME_WIDTH,
       height: GAME_HEIGHT,
-      backgroundColor: '#1349B2',
+      backgroundColor: '#0B1218',
       scale: {
         mode: Phaser.Scale.FIT,
         autoCenter: Phaser.Scale.CENTER_BOTH,
       },
       fps: {
-        target: 60,
+        target: 120,
+        smoothStep: false,
         forceSetTimeOut: false,
       },
       scene: [preload, this.highwayScene],
     });
+  }
+
+  public getDebugStats(): DebugStats {
+    return this.highwayScene.getDebugStats();
   }
 
   public enterShowcase(bikeId: BikeModelId, riderStyle: RiderStyleId): void {
@@ -1613,9 +2842,19 @@ export class FxMotoPhaserController {
   public startRace(
     bikeId: BikeModelId,
     riderStyle: RiderStyleId,
-    upgrades: UpgradeLevels
+    upgrades: UpgradeLevels,
+    timesArrestedInSession = 0,
+    releaseMessage = ''
   ): void {
-    this.highwayScene.startNewRace(bikeId, riderStyle, upgrades);
+    this.highwayScene.startNewRace(bikeId, riderStyle, upgrades, timesArrestedInSession, releaseMessage);
+  }
+
+  public setSirenEnabled(enabled: boolean): void {
+    this.highwayScene.setSirenEnabled(enabled);
+  }
+
+  public showRaceNotice(text: string, durationSec = 3.2): void {
+    this.highwayScene.showRaceNotice(text, durationSec);
   }
 
   public startMultiplayerRace(
@@ -1623,9 +2862,17 @@ export class FxMotoPhaserController {
     riderStyle: RiderStyleId,
     upgrades: UpgradeLevels,
     raceStart: RaceStartPayload,
-    localPlayerId: string
+    localPlayerId: string,
+    timesArrestedInSession = 0
   ): void {
-    this.highwayScene.startMultiplayerRace(bikeId, riderStyle, upgrades, raceStart, localPlayerId);
+    this.highwayScene.startMultiplayerRace(
+      bikeId,
+      riderStyle,
+      upgrades,
+      raceStart,
+      localPlayerId,
+      timesArrestedInSession
+    );
   }
 
   public endMultiplayerRace(): void {
@@ -1634,6 +2881,10 @@ export class FxMotoPhaserController {
 
   public setPaused(paused: boolean): void {
     this.highwayScene.setPaused(paused);
+  }
+
+  public setOrientationPaused(paused: boolean): void {
+    this.highwayScene.setOrientationPaused(paused);
   }
 
   public setTouchControl(control: keyof InputState, active: boolean): void {
@@ -1648,6 +2899,7 @@ export class FxMotoPhaserController {
 
   public destroy(): void {
     audioEngine.stopRemoteEngines();
+    audioEngine.stopSiren();
     audioEngine.stopEngine(false);
     this.game.destroy(true);
   }
