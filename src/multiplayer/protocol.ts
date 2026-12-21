@@ -1,4 +1,9 @@
-import type { BikeModelId, RiderStyleId } from '../game/types';
+import type {
+  BikeClass,
+  BikeCustomization,
+  BikeModelId,
+  RiderStyleId,
+} from '../game/types';
 
 export const MP_RACE_LENGTH_M = 3000;
 export const MP_STATE_SEND_INTERVAL_MS = 50; // 20 Hz compact telemetry
@@ -39,6 +44,8 @@ export interface RoomPlayerInfo {
   playerId: string;
   nickname: string;
   bikeId: BikeModelId;
+  bikeClass?: BikeClass;
+  customization?: BikeCustomization;
   riderStyle: RiderStyleId;
   laneSlot: number; // 0..3 starting grid lane
   ready: boolean;
@@ -105,6 +112,7 @@ export interface MultiplayerStanding {
   playerId: string;
   nickname: string;
   bikeId: BikeModelId;
+  bikeClass?: BikeClass;
   riderStyle: RiderStyleId;
   distanceM: number;
   timeSec: number | null;
@@ -123,6 +131,8 @@ export interface PlayerHelloPayload {
   nickname: string;
   sessionToken?: string | null;
   bikeId: BikeModelId;
+  bikeClass?: BikeClass;
+  customization?: BikeCustomization;
   riderStyle: RiderStyleId;
 }
 

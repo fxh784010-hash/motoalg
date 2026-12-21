@@ -1,5 +1,11 @@
 import { io, type Socket } from 'socket.io-client';
-import type { BikeModelId, PlayerRaceState, RiderStyleId } from '../game/types';
+import { BIKES } from '../game/bikes';
+import type {
+  BikeCustomization,
+  BikeModelId,
+  PlayerRaceState,
+  RiderStyleId,
+} from '../game/types';
 import {
   type CompactClientMotionState,
   type MatchmakingStatusPayload,
@@ -144,8 +150,9 @@ export class MultiplayerClient {
   private activeRaceStart: RaceStartPayload | null = null;
   private results: MultiplayerStanding[] | null = null;
 
-  private lastSelectedBike: BikeModelId = 'driver_rr';
-  private lastSelectedRider: RiderStyleId = 'track_blue';
+  private lastSelectedBike: BikeModelId = 'tmax';
+  private lastSelectedRider: RiderStyleId = 'track_black';
+  private lastSelectedCustomization: BikeCustomization | undefined = undefined;
 
   private clockSync = new ServerClockSync();
   private interpolator = new RemoteSyncInterpolator();
@@ -219,9 +226,14 @@ export class MultiplayerClient {
     this.emit();
   }
 
-  public connect(bikeId: BikeModelId, riderStyle: RiderStyleId): void {
+  public connect(
+    bikeId: BikeModelId,
+    riderStyle: RiderStyleId,
+    customization?: BikeCustomization
+  ): void {
     this.lastSelectedBike = bikeId;
     this.lastSelectedRider = riderStyle;
+    if (customization) this.lastSelectedCustomization = customization;
 
     if (!isValidServerUrl(this.serverUrl)) {
       this.status = 'unconfigured';
@@ -268,6 +280,8 @@ export class MultiplayerClient {
         nickname: this.identity.nickname,
         sessionToken: this.identity.sessionToken,
         bikeId: this.lastSelectedBike,
+        bikeClass: BIKES[this.lastSelectedBike]?.bikeClass,
+        customization: this.lastSelectedCustomization,
         riderStyle: this.lastSelectedRider,
       });
       this.emit();
@@ -363,7 +377,14 @@ export class MultiplayerClient {
       this.interpolator.clear();
       for (const p of payload.players) {
         if (p.playerId !== this.identity.playerId) {
-          this.interpolator.setRacerMeta(p.playerId, p.nickname, p.bikeId, p.riderStyle);
+          this.interpolator.setRacerMeta(
+            p.playerId,
+            p.nickname,
+            p.bikeId,
+            p.riderStyle,
+            p.bikeClass ?? BIKES[p.bikeId]?.bikeClass,
+            p.customization
+          );
         }
       }
       this.emit();
@@ -410,7 +431,14 @@ export class MultiplayerClient {
     for (const p of room.players) {
       if (p.playerId !== this.identity.playerId) {
         validRemoteIds.add(p.playerId);
-        this.interpolator.setRacerMeta(p.playerId, p.nickname, p.bikeId, p.riderStyle);
+        this.interpolator.setRacerMeta(
+          p.playerId,
+          p.nickname,
+          p.bikeId,
+          p.riderStyle,
+          p.bikeClass ?? BIKES[p.bikeId]?.bikeClass,
+          p.customization
+        );
       }
     }
     this.interpolator.removeMissing(validRemoteIds);
@@ -439,14 +467,22 @@ export class MultiplayerClient {
     this.emit();
   }
 
-  public joinMatchmaking(mode: MatchSize, bikeId: BikeModelId, riderStyle: RiderStyleId): void {
+  public joinMatchmaking(
+    mode: MatchSize,
+    bikeId: BikeModelId,
+    riderStyle: RiderStyleId,
+    customization?: BikeCustomization
+  ): void {
     if (!this.socket?.connected) return;
     this.errorMessage = null;
     this.lastSelectedBike = bikeId;
     this.lastSelectedRider = riderStyle;
+    if (customization) this.lastSelectedCustomization = customization;
     this.socket.emit(MP_EVENTS.MATCHMAKING_JOIN, {
       mode,
       bikeId,
+      bikeClass: BIKES[bikeId]?.bikeClass,
+      customization: customization ?? this.lastSelectedCustomization,
       riderStyle,
       nickname: this.identity.nickname,
     });
@@ -457,20 +493,33 @@ export class MultiplayerClient {
     this.socket.emit(MP_EVENTS.MATCHMAKING_LEAVE, {});
   }
 
-  public createRoom(maxPlayers: MatchSize, bikeId: BikeModelId, riderStyle: RiderStyleId): void {
+  public createRoom(
+    maxPlayers: MatchSize,
+    bikeId: BikeModelId,
+    riderStyle: RiderStyleId,
+    customization?: BikeCustomization
+  ): void {
     if (!this.socket?.connected) return;
     this.errorMessage = null;
     this.lastSelectedBike = bikeId;
     this.lastSelectedRider = riderStyle;
+    if (customization) this.lastSelectedCustomization = customization;
     this.socket.emit(MP_EVENTS.ROOM_CREATE, {
       maxPlayers,
       bikeId,
+      bikeClass: BIKES[bikeId]?.bikeClass,
+      customization: customization ?? this.lastSelectedCustomization,
       riderStyle,
       nickname: this.identity.nickname,
     });
   }
 
-  public joinRoom(roomCode: string, bikeId: BikeModelId, riderStyle: RiderStyleId): void {
+  public joinRoom(
+    roomCode: string,
+    bikeId: BikeModelId,
+    riderStyle: RiderStyleId,
+    customization?: BikeCustomization
+  ): void {
     if (!this.socket?.connected) return;
     const cleanCode = roomCode.trim().toUpperCase();
     if (!cleanCode) {
@@ -481,9 +530,12 @@ export class MultiplayerClient {
     this.errorMessage = null;
     this.lastSelectedBike = bikeId;
     this.lastSelectedRider = riderStyle;
+    if (customization) this.lastSelectedCustomization = customization;
     this.socket.emit(MP_EVENTS.ROOM_JOIN, {
       roomCode: cleanCode,
       bikeId,
+      bikeClass: BIKES[bikeId]?.bikeClass,
+      customization: customization ?? this.lastSelectedCustomization,
       riderStyle,
       nickname: this.identity.nickname,
     });
@@ -506,11 +558,21 @@ export class MultiplayerClient {
     this.socket.emit(MP_EVENTS.ROOM_READY, { ready });
   }
 
-  public syncBikeSelection(bikeId: BikeModelId, riderStyle: RiderStyleId): void {
+  public syncBikeSelection(
+    bikeId: BikeModelId,
+    riderStyle: RiderStyleId,
+    customization?: BikeCustomization
+  ): void {
     this.lastSelectedBike = bikeId;
     this.lastSelectedRider = riderStyle;
+    if (customization) this.lastSelectedCustomization = customization;
     if (!this.socket?.connected || !this.room) return;
-    this.socket.emit(MP_EVENTS.ROOM_BIKE, { bikeId, riderStyle });
+    this.socket.emit(MP_EVENTS.ROOM_BIKE, {
+      bikeId,
+      bikeClass: BIKES[bikeId]?.bikeClass,
+      customization: customization ?? this.lastSelectedCustomization,
+      riderStyle,
+    });
   }
 
   /**

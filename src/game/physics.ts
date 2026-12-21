@@ -1,3 +1,10 @@
+import {
+  BIKES,
+  CLASS_MAX_DIAL_KMH,
+  getBikeAudioProfileId,
+  getSameClassBikeIds,
+  randomRivalCustomization,
+} from './bikes';
 import { getBikeSpec } from './storage';
 import type {
   AiRacer,
@@ -26,19 +33,25 @@ export function computeBikeStats(bikeId: BikeModelId, upgrades: Partial<UpgradeL
   const brakes = Math.max(1, Math.min(4, upgrades.brakes ?? 1)) - 1;
   const oil = Math.max(1, Math.min(4, upgrades.oil ?? 1)) - 1;
 
-  const maxSpeedKmh = spec.baseTopSpeedKmh + eng * 10 + cvt * 4 + oil * 2;
+  const isMoped = spec.bikeClass === 'Moped';
+  const maxSpeedKmh = spec.baseTopSpeedKmh + eng * (isMoped ? 3 : 8) + cvt * (isMoped ? 1 : 3) + oil * (isMoped ? 1 : 2);
+  const accelBoost = isMoped ? 0.8 : 2.0;
+  const dialScale = CLASS_MAX_DIAL_KMH[spec.bikeClass] ?? spec.maxDialKmh;
+
   return {
     maxSpeedKmh,
     maxSpeedMps: maxSpeedKmh / 3.6,
-    accelRate: spec.baseAccel + eng * 2.5 + cvt * 2.5 + oil * 1.2,
-    brakeRate: 42 + brakes * 7,
-    laneSpeed: 4.8 + tires * 0.65,
-    wheelieRiseRate: 48 + (spec.baseWheelieEase - 80) * 0.8 + cvt * 4,
-    wheelieMaxAngle: 40,
-    suspensionStiffness: 180 + tires * 15,
-    suspensionDamp: 16 + tires * 2,
+    accelRate: spec.baseAccel + eng * accelBoost + cvt * accelBoost + oil * 0.8,
+    brakeRate: 28 + (spec.baseBraking / 100) * 20 + brakes * 6.5,
+    laneSpeed: 4.5 + (spec.baseBalance / 100) * 1.1 + tires * 0.55,
+    wheelieRiseRate: 26 + (spec.baseWheelieEase / 100) * 32 + cvt * 3.5,
+    wheelieMaxAngle: isMoped ? 34 : 40,
+    suspensionStiffness: 170 + tires * 15,
+    suspensionDamp: 15 + tires * 2,
     wheelRadiusM: spec.wheelRadiusM,
-    maxDialKmh: Math.max(spec.maxDialKmh, Math.ceil((maxSpeedKmh + 15) / 20) * 20),
+    maxDialKmh: dialScale,
+    weightKg: spec.weightKg,
+    gears: spec.gears,
   };
 }
 
@@ -295,45 +308,49 @@ export function stepPlayerRacePhysics(
   player.suspensionOffset = Math.max(-6, Math.min(10, player.suspensionOffset));
 }
 
-export function createAiRacers(playerBikeId: BikeModelId): AiRacer[] {
-  const candidates: { bikeId: BikeModelId; name: string; riderStyle: AiRacer['riderStyle']; paceKmh: number }[] = [
-    { bikeId: 'tmax', name: 'Karim', riderStyle: 'track_black', paceKmh: 164 },
-    { bikeId: 'driver_sport', name: 'Yacine', riderStyle: 'vest_blue', paceKmh: 154 },
-    { bikeId: 'driver_rr', name: 'Amine', riderStyle: 'track_blue', paceKmh: 146 },
-    { bikeId: 'driver_sport', name: 'Sofiane', riderStyle: 'track_black', paceKmh: 138 },
-  ];
-
-  // Pick 3 AI rivals prioritizing the other models so all uploaded motorcycles are showcased
-  const others = candidates.filter((c) => c.bikeId !== playerBikeId);
-  const same = candidates.filter((c) => c.bikeId === playerBikeId);
-  const rivals = [...others, ...same].slice(0, 3);
+export function createAiRacers(playerBikeId: BikeModelId, seed = 1): AiRacer[] {
+  const sameClass = getSameClassBikeIds(playerBikeId);
+  const names = ['Karim', 'Yacine', 'Amine', 'Sofiane', 'Mehdi', 'Nabil'];
+  const styles: AiRacer['riderStyle'][] = ['track_black', 'vest_blue', 'track_blue'];
   const startLanes = [0, 1, 3];
+  const playerSpec = BIKES[playerBikeId] ?? BIKES.tmax;
+  const paceOffsets = [0.96, 0.91, 0.86];
 
-  return rivals.map((r, idx) => ({
-    id: idx + 1,
-    name: r.name,
-    bikeId: r.bikeId,
-    riderStyle: r.riderStyle,
-    distanceM: 4 + idx * 4.5,
-    lanePos: startLanes[idx],
-    laneVel: 0,
-    targetLane: startLanes[idx],
-    speedMps: 9.5,
-    basePaceMps: r.paceKmh / 3.6,
-    laneDecisionTimer: 1.5 + idx * 0.9,
-    wheelieTimer: idx === 0 ? 2.2 : 4.5,
-    wheelieAngle: 0,
-    wheelieVelDeg: 0,
-    leanPitch: 0,
-    suspensionOffset: 0,
-    suspensionVel: 0,
-    riderLeanDeg: 0,
-    laneRollDeg: 0,
-    wheelRadiusM: getBikeSpec(r.bikeId).wheelRadiusM,
-    paceWavePhase: idx * 2.1,
-    wheelSpinRad: 0,
-    suspensionPhase: idx * 1.3,
-  }));
+  return [0, 1, 2].map((idx) => {
+    // Pick rivals strictly from the same class as the player's selected bike
+    const bikeId = sameClass[(idx + (sameClass.length > 1 ? 1 : 0)) % sameClass.length];
+    const spec = BIKES[bikeId] ?? playerSpec;
+    const basePaceKmh = Math.max(24, spec.baseTopSpeedKmh * paceOffsets[idx]);
+    const launchSpeedMps = Math.min(9.5, basePaceKmh / 3.6 * 0.55);
+
+    return {
+      id: idx + 1,
+      name: names[(idx + Math.abs(Math.floor(seed))) % names.length],
+      bikeId,
+      riderStyle: styles[idx % styles.length],
+      customization: randomRivalCustomization(bikeId, seed * 13 + idx * 7 + 3),
+      audioProfileId: getBikeAudioProfileId(bikeId),
+      distanceM: 4 + idx * 4.5,
+      lanePos: startLanes[idx],
+      laneVel: 0,
+      targetLane: startLanes[idx],
+      speedMps: launchSpeedMps,
+      basePaceMps: basePaceKmh / 3.6,
+      laneDecisionTimer: 1.5 + idx * 0.9,
+      wheelieTimer: idx === 0 ? 2.2 : 4.5,
+      wheelieAngle: 0,
+      wheelieVelDeg: 0,
+      leanPitch: 0,
+      suspensionOffset: 0,
+      suspensionVel: 0,
+      riderLeanDeg: 0,
+      laneRollDeg: 0,
+      wheelRadiusM: spec.wheelRadiusM,
+      paceWavePhase: idx * 2.1,
+      wheelSpinRad: 0,
+      suspensionPhase: idx * 1.3,
+    };
+  });
 }
 
 export function stepAiRacers(

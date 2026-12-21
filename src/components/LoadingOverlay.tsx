@@ -40,7 +40,7 @@ export const LoadingOverlay: React.FC<LoadingOverlayProps> = ({ progress }) => {
           />
         </div>
         <div className="mt-2.5 flex items-center justify-between w-full text-xs text-slate-400 font-mono-num">
-          <span>Preparing DRIVER RR</span>
+          <span>Loading 6 bikes &amp; showroom</span>
           <span>{pct}%</span>
         </div>
       </div>

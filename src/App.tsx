@@ -5,9 +5,15 @@ import { LoadingOverlay } from './components/LoadingOverlay';
 import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
 import { PrisonScreen } from './components/PrisonScreen';
 import { RaceHud } from './components/RaceHud';
+import { ShowroomOverlay } from './components/ShowroomOverlay';
 import { StatusModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { audioEngine } from './game/audio';
+import {
+  getDefaultCustomization,
+  normalizeCustomization,
+  PAINT_FINISHES,
+} from './game/bikes';
 import { FxMotoPhaserController } from './game/PhaserGame';
 import { RACE_LENGTH_M } from './game/physics';
 import { getSentenceSeconds } from './game/policeChase';
@@ -24,12 +30,14 @@ import {
 import { multiplayerClient, type ConnectionStatus } from './multiplayer/client';
 import type {
   AudioVolumeSettings,
+  BikeCustomization,
   BikeModelId,
   ChaseRunSummary,
   GameScreenState,
   GarageSaveData,
   HudSnapshot,
   InputState,
+  PaintFinish,
   PersistedPrisonState,
   RiderStyleId,
   RunSummary,
@@ -161,7 +169,7 @@ export default function App() {
     const active = document.activeElement as HTMLElement | null;
     active?.blur?.();
     audioEngine.unlock();
-    const { selectedBike, selectedRider, upgrades } = saveRef.current;
+    const { selectedBike, selectedRider, upgrades, customizations } = saveRef.current;
     if (isMpRaceRef.current) {
       multiplayerClient.leaveRoom();
       setIsMultiplayerRace(false);
@@ -170,7 +178,14 @@ export default function App() {
     setChaseSummary(null);
     setHud(INITIAL_HUD);
     setScreen('playing');
-    ctrl.startRace(selectedBike, selectedRider, upgrades[selectedBike], timesArrestedRef.current);
+    ctrl.startRace(
+      selectedBike,
+      selectedRider,
+      upgrades[selectedBike],
+      timesArrestedRef.current,
+      '',
+      customizations[selectedBike] ?? getDefaultCustomization(selectedBike)
+    );
   }, []);
 
   const handleArrested = useCallback((summary: ChaseRunSummary) => {
@@ -200,7 +215,11 @@ export default function App() {
     setPrisonRemainingSec(0);
     const s = saveRef.current;
     setViewingBike(s.selectedBike);
-    controllerRef.current?.enterShowcase(s.selectedBike, s.selectedRider);
+    controllerRef.current?.enterShowcase(
+      s.selectedBike,
+      s.selectedRider,
+      s.customizations[s.selectedBike]
+    );
     setScreen('title');
   }, []);
 
@@ -217,7 +236,11 @@ export default function App() {
     setPrisonState(null);
     setPrisonRemainingSec(0);
     setViewingBike(updated.selectedBike);
-    controllerRef.current?.enterShowcase(updated.selectedBike, updated.selectedRider);
+    controllerRef.current?.enterShowcase(
+      updated.selectedBike,
+      updated.selectedRider,
+      updated.customizations[updated.selectedBike]
+    );
     setScreen('title');
   }, []);
 
@@ -265,7 +288,11 @@ export default function App() {
       onReady: () => {
         const s = saveRef.current;
         if (multiplayerClient.getState().serverConfigured) {
-          multiplayerClient.connect(s.selectedBike, s.selectedRider);
+          multiplayerClient.connect(
+            s.selectedBike,
+            s.selectedRider,
+            s.customizations[s.selectedBike]
+          );
         }
         const activePrison = loadPrisonState();
         if (activePrison) {
@@ -274,14 +301,29 @@ export default function App() {
           setTimesArrested(activePrison.timesArrested);
           setChaseSummary(activePrison.summary);
           setViewingBike(s.selectedBike);
-          ctrl.enterShowcase(s.selectedBike, s.selectedRider);
+          ctrl.enterShowcase(
+            s.selectedBike,
+            s.selectedRider,
+            s.customizations[s.selectedBike]
+          );
           setScreen('prison');
         } else if (autostart) {
           setScreen('playing');
-          ctrl.startRace(s.selectedBike, s.selectedRider, s.upgrades[s.selectedBike], 0);
+          ctrl.startRace(
+            s.selectedBike,
+            s.selectedRider,
+            s.upgrades[s.selectedBike],
+            0,
+            '',
+            s.customizations[s.selectedBike]
+          );
         } else {
           setViewingBike(s.selectedBike);
-          ctrl.enterShowcase(s.selectedBike, s.selectedRider);
+          ctrl.enterShowcase(
+            s.selectedBike,
+            s.selectedRider,
+            s.customizations[s.selectedBike]
+          );
           setScreen('title');
         }
         ctrl.setOrientationPaused(window.innerHeight > window.innerWidth);
@@ -289,6 +331,15 @@ export default function App() {
       onHudUpdate: (snapshot) => setHud(snapshot),
       onRunFinished: handleRunFinished,
       onArrested: handleArrested,
+      onTestRideFinished: () => {
+        const s = saveRef.current;
+        controllerRef.current?.enterShowcase(
+          s.selectedBike,
+          s.selectedRider,
+          s.customizations[s.selectedBike]
+        );
+        setScreen('showroom');
+      },
     });
 
     controllerRef.current = ctrl;
@@ -300,7 +351,7 @@ export default function App() {
       if (prisonRemainingRef.current > 0) return;
       const c = controllerRef.current;
       if (!c) return;
-      const { selectedBike, selectedRider, upgrades } = saveRef.current;
+      const { selectedBike, selectedRider, upgrades, customizations } = saveRef.current;
       const myId = multiplayerClient.getState().identity.playerId;
       audioEngine.unlock();
       setMpModalOpen(false);
@@ -314,7 +365,8 @@ export default function App() {
         upgrades[selectedBike],
         raceStart,
         myId,
-        timesArrestedRef.current
+        timesArrestedRef.current,
+        customizations[selectedBike] ?? getDefaultCustomization(selectedBike)
       );
     });
     const unsubPlayerArrested = multiplayerClient.onPlayerArrested((player) => {
@@ -347,6 +399,18 @@ export default function App() {
       if (current === 'title' && (e.code === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
         startRace();
+        return;
+      }
+
+      if (current === 'test_ride' && e.code === 'Escape') {
+        e.preventDefault();
+        const s = saveRef.current;
+        controllerRef.current?.enterShowcase(
+          s.selectedBike,
+          s.selectedRider,
+          s.customizations[s.selectedBike]
+        );
+        setScreen('showroom');
         return;
       }
 
@@ -440,7 +504,11 @@ export default function App() {
   const handleBrowseBike = useCallback((id: BikeModelId) => {
     audioEngine.playClick();
     setViewingBike(id);
-    controllerRef.current?.enterGarage(id, saveRef.current.selectedRider);
+    controllerRef.current?.enterGarage(
+      id,
+      saveRef.current.selectedRider,
+      saveRef.current.customizations[id]
+    );
   }, []);
 
   const handleUnlockOrSelectBike = useCallback((id: BikeModelId) => {
@@ -450,11 +518,12 @@ export default function App() {
       if (unlocked) {
         const next = { ...prev, selectedBike: id };
         persistSaveData(next);
-        controllerRef.current?.enterGarage(id, next.selectedRider);
+        controllerRef.current?.enterGarage(id, next.selectedRider, next.customizations[id]);
         return next;
       }
       const spec = getBikeSpec(id);
       if (prev.dinars < spec.unlockCost) return prev;
+      audioEngine.playPurchase();
       const next: GarageSaveData = {
         ...prev,
         dinars: prev.dinars - spec.unlockCost,
@@ -462,7 +531,7 @@ export default function App() {
         selectedBike: id,
       };
       persistSaveData(next);
-      controllerRef.current?.enterGarage(id, next.selectedRider);
+      controllerRef.current?.enterGarage(id, next.selectedRider, next.customizations[id]);
       return next;
     });
   }, []);
@@ -475,7 +544,11 @@ export default function App() {
         persistSaveData(next);
         return next;
       });
-      controllerRef.current?.enterGarage(viewingBike, style);
+      controllerRef.current?.enterGarage(
+        viewingBike,
+        style,
+        saveRef.current.customizations[viewingBike]
+      );
     },
     [viewingBike]
   );
@@ -520,7 +593,11 @@ export default function App() {
     }
     const s = saveRef.current;
     setViewingBike(s.selectedBike);
-    controllerRef.current?.enterShowcase(s.selectedBike, s.selectedRider);
+    controllerRef.current?.enterShowcase(
+      s.selectedBike,
+      s.selectedRider,
+      s.customizations[s.selectedBike]
+    );
     setScreen('title');
   }, []);
 
@@ -536,10 +613,18 @@ export default function App() {
         if (prev.unlockedBikes.includes(nextModel.id)) {
           const updated = { ...prev, selectedBike: nextModel.id };
           persistSaveData(updated);
-          controllerRef.current?.enterShowcase(nextModel.id, updated.selectedRider);
+          controllerRef.current?.enterShowcase(
+            nextModel.id,
+            updated.selectedRider,
+            updated.customizations[nextModel.id]
+          );
           return updated;
         }
-        controllerRef.current?.enterShowcase(nextModel.id, prev.selectedRider);
+        controllerRef.current?.enterShowcase(
+          nextModel.id,
+          prev.selectedRider,
+          prev.customizations[nextModel.id]
+        );
         return prev;
       });
     },
@@ -555,6 +640,121 @@ export default function App() {
     });
   }, []);
 
+  const handleOpenShowroom = useCallback(() => {
+    audioEngine.playClick();
+    if (isMpRaceRef.current) {
+      multiplayerClient.leaveRoom();
+      setIsMultiplayerRace(false);
+    }
+    const s = saveRef.current;
+    setViewingBike(s.selectedBike);
+    setScreen('showroom');
+  }, []);
+
+  const handleSelectShowroomBike = useCallback((bikeId: BikeModelId) => {
+    audioEngine.playClick();
+    setViewingBike(bikeId);
+    setSaveData((prev) => {
+      if (!prev.unlockedBikes.includes(bikeId)) return prev;
+      const next = { ...prev, selectedBike: bikeId };
+      persistSaveData(next);
+      multiplayerClient.syncBikeSelection(
+        bikeId,
+        next.selectedRider,
+        next.customizations[bikeId]
+      );
+      return next;
+    });
+  }, []);
+
+  const handleBuyBike = useCallback((bikeId: BikeModelId) => {
+    setSaveData((prev) => {
+      if (prev.unlockedBikes.includes(bikeId)) return prev;
+      const spec = getBikeSpec(bikeId);
+      if (prev.dinars < spec.unlockCost) return prev;
+      audioEngine.playPurchase();
+      const next: GarageSaveData = {
+        ...prev,
+        dinars: prev.dinars - spec.unlockCost,
+        unlockedBikes: [...prev.unlockedBikes, bikeId],
+        selectedBike: bikeId,
+      };
+      persistSaveData(next);
+      multiplayerClient.syncBikeSelection(
+        bikeId,
+        next.selectedRider,
+        next.customizations[bikeId]
+      );
+      return next;
+    });
+    setViewingBike(bikeId);
+  }, []);
+
+  const handleBuyFinish = useCallback((finish: PaintFinish) => {
+    const finishSpec = PAINT_FINISHES.find((f) => f.id === finish);
+    if (!finishSpec) return;
+    setSaveData((prev) => {
+      if (prev.unlockedFinishes.includes(finish)) return prev;
+      if (prev.dinars < finishSpec.costDA) return prev;
+      audioEngine.playPurchase();
+      const next: GarageSaveData = {
+        ...prev,
+        dinars: prev.dinars - finishSpec.costDA,
+        unlockedFinishes: [...prev.unlockedFinishes, finish],
+      };
+      persistSaveData(next);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateCustomization = useCallback(
+    (bikeId: BikeModelId, nextCustom: BikeCustomization) => {
+      const normalized = normalizeCustomization(bikeId, nextCustom);
+      setSaveData((prev) => {
+        const next: GarageSaveData = {
+          ...prev,
+          customizations: {
+            ...prev.customizations,
+            [bikeId]: normalized,
+          },
+        };
+        persistSaveData(next);
+        if (next.selectedBike === bikeId) {
+          multiplayerClient.syncBikeSelection(bikeId, next.selectedRider, normalized);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleTestRide = useCallback((bikeId: BikeModelId) => {
+    if (isPortraitRef.current) return;
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    audioEngine.unlock();
+    const s = saveRef.current;
+    setHud(INITIAL_HUD);
+    setScreen('test_ride');
+    ctrl.startTestRide(
+      bikeId,
+      s.selectedRider,
+      s.upgrades[bikeId],
+      s.customizations[bikeId] ?? getDefaultCustomization(bikeId)
+    );
+  }, []);
+
+  const handleExitTestRide = useCallback(() => {
+    audioEngine.playClick();
+    const s = saveRef.current;
+    controllerRef.current?.enterShowcase(
+      s.selectedBike,
+      s.selectedRider,
+      s.customizations[s.selectedBike]
+    );
+    setScreen('showroom');
+  }, []);
+
   const handleOpenGarage = useCallback(() => {
     audioEngine.playClick();
     if (isMpRaceRef.current) {
@@ -563,7 +763,11 @@ export default function App() {
     }
     const s = saveRef.current;
     setViewingBike(s.selectedBike);
-    controllerRef.current?.enterGarage(s.selectedBike, s.selectedRider);
+    controllerRef.current?.enterGarage(
+      s.selectedBike,
+      s.selectedRider,
+      s.customizations[s.selectedBike]
+    );
     setScreen('garage');
   }, []);
 
@@ -655,6 +859,7 @@ export default function App() {
           prisonRemainingSec={prisonRemainingSec}
           onPlay={startRace}
           onBrowseShowcaseBike={handleBrowseShowcaseBike}
+          onOpenShowroom={handleOpenShowroom}
           onOpenGarage={handleOpenGarage}
           onOpenMultiplayer={handleOpenMultiplayer}
           onOpenAudio={handleOpenAudio}
@@ -662,6 +867,22 @@ export default function App() {
           onToggleHeadlight={handleToggleHeadlight}
           onToggleFullscreen={handleToggleFullscreen}
           onToggleDebug={() => setDebugOverlayOpen((prev) => !prev)}
+        />
+      )}
+
+      {screen === 'showroom' && (
+        <ShowroomOverlay
+          dinars={saveData.dinars}
+          unlockedBikes={saveData.unlockedBikes}
+          selectedBike={saveData.selectedBike}
+          unlockedFinishes={saveData.unlockedFinishes}
+          customizations={saveData.customizations}
+          onClose={handleReturnToTitle}
+          onSelectBike={handleSelectShowroomBike}
+          onBuyBike={handleBuyBike}
+          onBuyFinish={handleBuyFinish}
+          onUpdateCustomization={handleUpdateCustomization}
+          onTestRide={handleTestRide}
         />
       )}
 
@@ -682,21 +903,36 @@ export default function App() {
         />
       )}
 
-      {screen === 'playing' && (
-        <RaceHud
-          hud={hud}
-          muted={saveData.muted}
-          mpConnStatus={mpConnStatus}
-          onPause={() => {
-            controllerRef.current?.setPaused(true);
-            setScreen('paused');
-          }}
-          onOpenAudio={handleOpenAudio}
-          onToggleMute={handleToggleMute}
-          onToggleSiren={handleToggleSiren}
-          onToggleFullscreen={handleToggleFullscreen}
-          onAnalogControl={handleAnalogControl}
-        />
+      {(screen === 'playing' || screen === 'test_ride') && (
+        <>
+          <RaceHud
+            hud={screen === 'test_ride' ? { ...hud, noticeText: '', calloutText: '' } : hud}
+            muted={saveData.muted}
+            mpConnStatus={mpConnStatus}
+            onPause={() => {
+              if (screen === 'test_ride') {
+                handleExitTestRide();
+              } else {
+                controllerRef.current?.setPaused(true);
+                setScreen('paused');
+              }
+            }}
+            onOpenAudio={handleOpenAudio}
+            onToggleMute={handleToggleMute}
+            onToggleSiren={handleToggleSiren}
+            onToggleFullscreen={handleToggleFullscreen}
+            onAnalogControl={handleAnalogControl}
+          />
+          {screen === 'test_ride' && (
+            <button
+              type="button"
+              onClick={handleExitTestRide}
+              className="fixed top-3 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-lg bg-[#0B121C]/90 hover:bg-[#152236] border border-emerald-400/70 text-emerald-200 text-xs font-extrabold tracking-wider uppercase shadow-lg cursor-pointer"
+            >
+              {hud.noticeText || 'TEST RIDE'} · EXIT
+            </button>
+          )}
+        </>
       )}
 
       {screen === 'prison' && prisonState && (
@@ -744,6 +980,7 @@ export default function App() {
         <MultiplayerLobbyModal
           selectedBike={saveData.selectedBike}
           selectedRider={saveData.selectedRider}
+          selectedCustomization={saveData.customizations[saveData.selectedBike]}
           onClose={() => {
             audioEngine.playClick();
             setMpModalOpen(false);

@@ -38,12 +38,31 @@ export interface AudioAssetSlot {
   baseRate: number;
 }
 
+export interface EngineAudioTransform {
+  pitchMult: number;
+  volumeScale: number;
+  resonantBandHz?: number;
+  resonantBandQ?: number;
+  resonantBandDb?: number;
+  subOscLevel?: number;
+  amFreqHz?: number;
+  amDepth?: number;
+  brapOnRelease?: boolean;
+  decelCrackles?: boolean;
+  gearCount?: number; // 6 for naked_triple
+  rpmHoldTarget?: number; // CVT/auto clutch RPM hold (0..1)
+  limiterBounce?: boolean;
+}
+
 export interface MotorcycleAudioProfile {
   id: AudioProfileId;
   displayName: string;
   characterSummary: string;
   placeholderNotice: string;
-  /** High-pass cutoff (Hz): 20Hz for deep TMAX, ~175Hz for light Peugeot 103 moped */
+  /** Optional base profile this sound is derived from using Web Audio DSP */
+  derivedFrom?: AudioProfileId;
+  transform?: EngineAudioTransform;
+  /** High-pass cutoff (Hz): 20Hz for deep TMAX, ~400Hz for light Peugeot Vogue moped */
   highPassHz: number;
   /** Low-shelf gain (dB) at 115Hz for deep low-end body */
   lowShelfDb: number;
@@ -58,7 +77,7 @@ export interface MotorcycleAudioProfile {
   /** Pitch scale curve across 0..1 normalized RPM */
   pitchAtIdle: number;
   pitchAtRedline: number;
-  /** Subtle distortion warmth (0 = clean smooth, 0.25 = sporty bark, 0.14 = 2-stroke buzz) */
+  /** Subtle distortion warmth (0 = clean smooth, 0.25 = sporty bark, 0.34 = raspy 2-stroke) */
   driveAmount: number;
   /** Idle pulse cadence frequency (Hz) & modulation depth for natural "tak tak tak" idle beat */
   idleCadenceHz: number;
@@ -455,10 +474,337 @@ export const AUDIO_PROFILES: Record<AudioProfileId, MotorcycleAudioProfile> = {
       },
     },
   },
+
+  // Derived from peugeot_103: high-pitched 50 cc 2-stroke automatic with resonant 1.5–3.5 kHz ring
+  peugeot_vogue: {
+    id: 'peugeot_vogue',
+    displayName: 'Peugeot Vogue 50',
+    characterSummary: 'Quiet, rattly 50 cc 2-stroke ring with brap on throttle release',
+    placeholderNotice: 'Derived via Web Audio DSP from existing Peugeot 103 WAV assets',
+    derivedFrom: 'peugeot_103',
+    transform: {
+      pitchMult: 1.95,
+      volumeScale: 0.62,
+      resonantBandHz: 2350,
+      resonantBandQ: 3.4,
+      resonantBandDb: 8.5,
+      amFreqHz: 24,
+      amDepth: 0.28,
+      brapOnRelease: true,
+      rpmHoldTarget: 0.72,
+    },
+    highPassHz: 400,
+    lowShelfDb: -9.5,
+    presenceHz: 2400,
+    presenceDb: 8.0,
+    presenceQ: 2.8,
+    lowPassIdleHz: 1800,
+    lowPassRedlineHz: 4800,
+    lowPassQ: 2.2,
+    pitchAtIdle: 1.65,
+    pitchAtRedline: 2.35,
+    driveAmount: 0.34,
+    idleCadenceHz: 24.0,
+    idlePulseDepth: 0.28,
+    popFilterHz: 1950,
+    popRateMin: 1.65,
+    popRateMax: 2.05,
+    popBaseGain: 0.44,
+    slots: {
+      startup: {
+        url: TEMP_WAV_ASSETS.racingSpeedUp,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from peugeot_103 (racing-2724)',
+        clipStartSec: 0.15,
+        clipEndSec: 1.15,
+        crossfadeSec: 0.02,
+        baseGain: 0.48,
+        baseRate: 1.92,
+      },
+      idleLoop: {
+        url: TEMP_WAV_ASSETS.motocrossLoop,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from peugeot_103 (motocross-2727)',
+        clipStartSec: 14.8,
+        clipEndSec: 16.4,
+        crossfadeSec: 0.07,
+        baseGain: 0.46,
+        baseRate: 1.88,
+      },
+      accelLoop: {
+        url: TEMP_WAV_ASSETS.racingSpeedUp,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from peugeot_103 (racing-2724)',
+        clipStartSec: 1.6,
+        clipEndSec: 4.4,
+        crossfadeSec: 0.08,
+        baseGain: 0.5,
+        baseRate: 1.95,
+      },
+      highRpmLoop: {
+        url: TEMP_WAV_ASSETS.racingSpeedUp,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from peugeot_103 (racing-2724)',
+        clipStartSec: 2.7,
+        clipEndSec: 4.7,
+        crossfadeSec: 0.08,
+        baseGain: 0.52,
+        baseRate: 2.1,
+      },
+      decelLoop: {
+        url: TEMP_WAV_ASSETS.motocrossLoop,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from peugeot_103 (motocross-2727)',
+        clipStartSec: 15.0,
+        clipEndSec: 17.6,
+        crossfadeSec: 0.08,
+        baseGain: 0.45,
+        baseRate: 1.84,
+      },
+      exhaustPop: {
+        url: TEMP_WAV_ASSETS.gearshiftRev,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from peugeot_103 brap snap',
+        clipStartSec: 4.9,
+        clipEndSec: 5.1,
+        crossfadeSec: 0.01,
+        baseGain: 0.42,
+        baseRate: 1.95,
+      },
+      shutdown: {
+        url: TEMP_WAV_ASSETS.motocrossLoop,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from peugeot_103 (motocross-2727)',
+        clipStartSec: 17.5,
+        clipEndSec: 19.4,
+        crossfadeSec: 0.02,
+        baseGain: 0.44,
+        baseRate: 1.9,
+      },
+    },
+  },
+
+  // Derived from tmax: single 4-stroke CVT scooter, soft thumpy idle (16 Hz AM), capped 2.5 kHz LPF
+  sym_fiddle3: {
+    id: 'sym_fiddle3',
+    displayName: 'SYM Fiddle III',
+    characterSummary: 'Soft single 4-stroke CVT hum with gentle idle thump',
+    placeholderNotice: 'Derived via Web Audio DSP from existing TMAX WAV assets',
+    derivedFrom: 'tmax',
+    transform: {
+      pitchMult: 1.15,
+      volumeScale: 0.74,
+      amFreqHz: 16,
+      amDepth: 0.24,
+      rpmHoldTarget: 0.68,
+    },
+    highPassHz: 65,
+    lowShelfDb: 2.0,
+    presenceHz: 640,
+    presenceDb: 2.5,
+    presenceQ: 1.2,
+    lowPassIdleHz: 520,
+    lowPassRedlineHz: 2500,
+    lowPassQ: 0.95,
+    pitchAtIdle: 0.8,
+    pitchAtRedline: 1.32,
+    driveAmount: 0.09,
+    idleCadenceHz: 16.0,
+    idlePulseDepth: 0.24,
+    popFilterHz: 480,
+    popRateMin: 0.88,
+    popRateMax: 1.06,
+    popBaseGain: 0.34,
+    slots: {
+      startup: {
+        url: TEMP_WAV_ASSETS.gearshiftRev,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from tmax (gearshift-2725)',
+        clipStartSec: 0.6,
+        clipEndSec: 2.1,
+        crossfadeSec: 0.03,
+        baseGain: 0.56,
+        baseRate: 0.88,
+      },
+      idleLoop: {
+        url: TEMP_WAV_ASSETS.motocrossLoop,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from tmax (motocross-2727)',
+        clipStartSec: 0.45,
+        clipEndSec: 1.65,
+        crossfadeSec: 0.08,
+        baseGain: 0.58,
+        baseRate: 0.83,
+      },
+      accelLoop: {
+        url: TEMP_WAV_ASSETS.motocrossLoop,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from tmax (motocross-2727)',
+        clipStartSec: 4.2,
+        clipEndSec: 9.8,
+        crossfadeSec: 0.1,
+        baseGain: 0.58,
+        baseRate: 0.88,
+      },
+      highRpmLoop: {
+        url: TEMP_WAV_ASSETS.racingSpeedUp,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from tmax (racing-2724)',
+        clipStartSec: 2.3,
+        clipEndSec: 4.6,
+        crossfadeSec: 0.09,
+        baseGain: 0.56,
+        baseRate: 0.9,
+      },
+      decelLoop: {
+        url: TEMP_WAV_ASSETS.gearshiftRev,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from tmax (gearshift-2725)',
+        clipStartSec: 11.6,
+        clipEndSec: 13.8,
+        crossfadeSec: 0.08,
+        baseGain: 0.54,
+        baseRate: 0.9,
+      },
+      exhaustPop: {
+        url: TEMP_WAV_ASSETS.motocrossLoop,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from tmax soft pop',
+        clipStartSec: 3.05,
+        clipEndSec: 3.3,
+        crossfadeSec: 0.01,
+        baseGain: 0.36,
+        baseRate: 0.92,
+      },
+      shutdown: {
+        url: TEMP_WAV_ASSETS.motocrossLoop,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from tmax (motocross-2727)',
+        clipStartSec: 17.2,
+        clipEndSec: 19.3,
+        crossfadeSec: 0.02,
+        baseGain: 0.54,
+        baseRate: 0.85,
+      },
+    },
+  },
+
+  // Derived from driver_rr: aggressive 890 cc triple with sub-oscillator, 6-speed shifts, crackles & limiter bounce
+  naked_triple: {
+    id: 'naked_triple',
+    displayName: 'Naked Triple 890',
+    characterSummary: 'Deep raspy 3-cylinder growl with 6-speed shifts & decel crackles',
+    placeholderNotice: 'Derived via Web Audio DSP from existing DRIVER RR WAV assets',
+    derivedFrom: 'driver_rr',
+    transform: {
+      pitchMult: 0.9,
+      volumeScale: 1.0,
+      resonantBandHz: 1120,
+      resonantBandQ: 1.8,
+      resonantBandDb: 5.5,
+      subOscLevel: 0.24,
+      brapOnRelease: true,
+      decelCrackles: true,
+      gearCount: 6,
+      limiterBounce: true,
+    },
+    highPassHz: 42,
+    lowShelfDb: 6.0,
+    presenceHz: 880,
+    presenceDb: 6.5,
+    presenceQ: 1.5,
+    lowPassIdleHz: 720,
+    lowPassRedlineHz: 4200,
+    lowPassQ: 1.85,
+    pitchAtIdle: 0.82,
+    pitchAtRedline: 1.72,
+    driveAmount: 0.3,
+    idleCadenceHz: 14.5,
+    idlePulseDepth: 0.2,
+    popFilterHz: 920,
+    popRateMin: 0.95,
+    popRateMax: 1.38,
+    popBaseGain: 0.78,
+    slots: {
+      startup: {
+        url: TEMP_WAV_ASSETS.gearshiftRev,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from driver_rr (gearshift-2725)',
+        clipStartSec: 1.2,
+        clipEndSec: 2.6,
+        crossfadeSec: 0.03,
+        baseGain: 0.78,
+        baseRate: 0.92,
+      },
+      idleLoop: {
+        url: TEMP_WAV_ASSETS.motocrossLoop,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from driver_rr (motocross-2727)',
+        clipStartSec: 0.55,
+        clipEndSec: 1.75,
+        crossfadeSec: 0.07,
+        baseGain: 0.74,
+        baseRate: 0.88,
+      },
+      accelLoop: {
+        url: TEMP_WAV_ASSETS.gearshiftRev,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from driver_rr (gearshift-2725)',
+        clipStartSec: 4.5,
+        clipEndSec: 10.8,
+        crossfadeSec: 0.09,
+        baseGain: 0.82,
+        baseRate: 0.94,
+      },
+      highRpmLoop: {
+        url: TEMP_WAV_ASSETS.racingSpeedUp,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from driver_rr (racing-2724)',
+        clipStartSec: 2.0,
+        clipEndSec: 4.8,
+        crossfadeSec: 0.08,
+        baseGain: 0.86,
+        baseRate: 0.96,
+      },
+      decelLoop: {
+        url: TEMP_WAV_ASSETS.gearshiftRev,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from driver_rr (gearshift-2725)',
+        clipStartSec: 11.5,
+        clipEndSec: 13.7,
+        crossfadeSec: 0.08,
+        baseGain: 0.76,
+        baseRate: 0.92,
+      },
+      exhaustPop: {
+        url: TEMP_WAV_ASSETS.racingSpeedUp,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from driver_rr decel crackle',
+        clipStartSec: 1.45,
+        clipEndSec: 1.7,
+        crossfadeSec: 0.01,
+        baseGain: 0.8,
+        baseRate: 1.04,
+      },
+      shutdown: {
+        url: TEMP_WAV_ASSETS.gearshiftRev,
+        isTemporaryPlaceholder: true,
+        placeholderSourceLabel: 'Derived from driver_rr (gearshift-2725)',
+        clipStartSec: 12.4,
+        clipEndSec: 14.5,
+        crossfadeSec: 0.02,
+        baseGain: 0.74,
+        baseRate: 0.9,
+      },
+    },
+  },
 };
 
 export const AUDIO_PROFILE_LIST: MotorcycleAudioProfile[] = [
   AUDIO_PROFILES.tmax,
+  AUDIO_PROFILES.peugeot_vogue,
+  AUDIO_PROFILES.sym_fiddle3,
+  AUDIO_PROFILES.naked_triple,
   AUDIO_PROFILES.driver_rr,
   AUDIO_PROFILES.vms,
   AUDIO_PROFILES.peugeot_103,
@@ -478,8 +824,20 @@ export function resolveAudioProfileId(
   override: 'auto' | AudioProfileId = 'auto'
 ): AudioProfileId {
   if (override !== 'auto') return override;
-  if (bikeId === 'tmax') return 'tmax';
-  return 'driver_rr';
+  switch (bikeId) {
+    case 'tmax':
+      return 'tmax';
+    case 'sym_fiddle3':
+      return 'sym_fiddle3';
+    case 'naked_triple':
+      return 'naked_triple';
+    case 'peugeot_vogue':
+      return 'peugeot_vogue';
+    case 'driver_sport':
+      return 'vms';
+    default:
+      return 'driver_rr';
+  }
 }
 
 export interface EngineTelemetryInput {
@@ -490,10 +848,12 @@ export interface EngineTelemetryInput {
   isWheelie: boolean;
   isBurnout?: boolean;
   burnoutIntensity?: number;
+  timeSec?: number;
 }
 
 export interface EngineMixResult {
   rpmNormalized: number; // 0..1
+  gearIndex: number; // 1..gearCount
   playbackRateScale: number;
   filterCutoffHz: number;
   idleGain: number;
@@ -515,24 +875,46 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Pure DSP mix calculation so engine RPM, crossfade gains, pitch curve,
- * low-pass sweep, idle cadence pulse, and tire burnout/brake mix are deterministic.
+ * Pure DSP mix calculation so engine RPM, 6-speed gear shifts, CVT RPM hold,
+ * crossfade gains, pitch curve, low-pass sweep, idle cadence pulse, and tire mix are deterministic.
  */
 export function computeEngineMix(
   profile: MotorcycleAudioProfile,
   input: EngineTelemetryInput
 ): EngineMixResult {
-  const maxSpd = Math.max(60, input.maxSpeedKmh);
+  const maxSpd = Math.max(30, input.maxSpeedKmh);
   const speedRatio = clamp01(input.speedKmh / maxSpd);
   const throttle = clamp01(input.throttle);
   const brake = clamp01(input.brakePressure);
   const isBurnout = Boolean(input.isBurnout);
   const burnoutIntensity = clamp01(input.burnoutIntensity ?? (isBurnout ? throttle : 0));
+  const t = profile.transform;
 
   // Throttle, wheelie load, and rear-wheel burnout spin raise engine RPM realistically
   const loadBoost = throttle * 0.16 + (input.isWheelie ? 0.08 : 0) - (isBurnout ? 0 : brake * 0.12);
-  const baseRpm = clamp01(speedRatio * 0.88 + loadBoost);
-  const rpm = isBurnout ? Math.max(baseRpm, 0.56 + burnoutIntensity * 0.36) : baseRpm;
+  let gearIndex = 1;
+  let baseRpm = clamp01(speedRatio * 0.88 + loadBoost);
+
+  if (t?.gearCount && t.gearCount > 1 && !isBurnout) {
+    // 6-speed sawtooth gear shift curve with crisp RPM drop between shifts
+    const gearFloat = speedRatio * t.gearCount;
+    gearIndex = Math.max(1, Math.min(t.gearCount, Math.floor(gearFloat) + 1));
+    const inGear = gearIndex === t.gearCount ? clamp01(gearFloat - (t.gearCount - 1)) : gearFloat - Math.floor(gearFloat);
+    baseRpm = clamp01(0.32 + inGear * 0.64 + (throttle - 0.5) * 0.09 + (input.isWheelie ? 0.08 : 0));
+    if (speedRatio < 0.04 && throttle < 0.12) baseRpm = 0.06;
+  } else if (t?.rpmHoldTarget && throttle > 0.25 && speedRatio > 0.08) {
+    // Automatic moped / CVT scooter jumps cleanly to operating RPM and holds smoothly
+    const holdBand = t.rpmHoldTarget + (speedRatio - 0.45) * 0.24;
+    baseRpm = clamp01(Math.max(baseRpm, holdBand));
+  }
+
+  let rpm = isBurnout ? Math.max(baseRpm, 0.56 + burnoutIntensity * 0.36) : baseRpm;
+
+  // Rev-limiter bounce when holding high-RPM wheelie on sport triple
+  if (t?.limiterBounce && input.isWheelie && rpm > 0.88 && throttle > 0.35) {
+    const phase = (input.timeSec ?? 0) * 14;
+    rpm = 0.90 + Math.sin(phase * Math.PI * 2) * 0.065;
+  }
 
   const isDecelerating =
     !isBurnout && ((throttle < 0.12 && speedRatio > 0.18) || (brake > 0.1 && speedRatio > 0.08));
@@ -566,6 +948,7 @@ export function computeEngineMix(
 
   return {
     rpmNormalized: rpm,
+    gearIndex,
     playbackRateScale,
     filterCutoffHz,
     idleGain,

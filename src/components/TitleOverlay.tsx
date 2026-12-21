@@ -9,6 +9,7 @@ import {
   Power,
   Radio,
   SlidersHorizontal,
+  Store,
   Trophy,
   Wrench,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ interface TitleOverlayProps {
   prisonRemainingSec?: number;
   onPlay: () => void;
   onBrowseShowcaseBike: (dir: -1 | 1) => void;
+  onOpenShowroom: () => void;
   onOpenGarage: () => void;
   onOpenMultiplayer: () => void;
   onOpenAudio: () => void;
@@ -57,6 +59,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   prisonRemainingSec = 0,
   onPlay,
   onBrowseShowcaseBike,
+  onOpenShowroom,
   onOpenGarage,
   onOpenMultiplayer,
   onOpenAudio,
@@ -349,7 +352,22 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             )}
           </button>
 
-          {/* 2. GARAGE / CUSTOMIZE */}
+          {/* 2. SHOWROOM / المعرض */}
+          <button
+            type="button"
+            data-testid="open-showroom-btn"
+            onClick={onOpenShowroom}
+            className="group flex flex-col items-center gap-0.5 lg:gap-1 px-2 lg:px-2.5 py-0.5 lg:py-1 rounded-xl hover:bg-white/10 active:scale-95 transition cursor-pointer"
+          >
+            <div className="w-9 h-7 lg:w-12 lg:h-11 flex items-center justify-center text-emerald-400">
+              <Store className="w-5 h-5 lg:w-7 lg:h-7 group-hover:text-emerald-300 transition" />
+            </div>
+            <span className="text-[10px] lg:text-[11px] font-display font-bold tracking-wider text-emerald-300 leading-none">
+              SHOWROOM
+            </span>
+          </button>
+
+          {/* 3. GARAGE / CUSTOMIZE */}
           <button
             type="button"
             onClick={onOpenGarage}

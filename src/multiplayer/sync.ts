@@ -1,4 +1,10 @@
-import type { BikeModelId, PlayerRaceState, RiderStyleId } from '../game/types';
+import type {
+  BikeClass,
+  BikeCustomization,
+  BikeModelId,
+  PlayerRaceState,
+  RiderStyleId,
+} from '../game/types';
 import {
   type CompactClientMotionState,
   type CompactServerRacerState,
@@ -70,6 +76,8 @@ export interface DecodedRemoteRacer {
   playerId: string;
   nickname: string;
   bikeId: BikeModelId;
+  bikeClass?: BikeClass;
+  customization?: BikeCustomization;
   riderStyle: RiderStyleId;
   distanceM: number;
   speedMps: number;
@@ -98,6 +106,8 @@ interface RemoteTrack {
   playerId: string;
   nickname: string;
   bikeId: BikeModelId;
+  bikeClass?: BikeClass;
+  customization?: BikeCustomization;
   riderStyle: RiderStyleId;
   samples: SnapshotSample[];
   wheelSpinRad: number;
@@ -132,18 +142,24 @@ export class RemoteSyncInterpolator {
     playerId: string,
     nickname: string,
     bikeId: BikeModelId,
-    riderStyle: RiderStyleId
+    riderStyle: RiderStyleId,
+    bikeClass?: BikeClass,
+    customization?: BikeCustomization
   ): void {
     const existing = this.tracks.get(playerId);
     if (existing) {
       existing.nickname = nickname;
       existing.bikeId = bikeId;
+      existing.bikeClass = bikeClass;
+      existing.customization = customization;
       existing.riderStyle = riderStyle;
     } else {
       this.tracks.set(playerId, {
         playerId,
         nickname,
         bikeId,
+        bikeClass,
+        customization,
         riderStyle,
         samples: [],
         wheelSpinRad: 0,
@@ -205,6 +221,8 @@ export class RemoteSyncInterpolator {
           playerId: track.playerId,
           nickname: track.nickname,
           bikeId: track.bikeId,
+          bikeClass: track.bikeClass,
+          customization: track.customization,
           riderStyle: track.riderStyle,
           distanceM: dist,
           speedMps: s.v,
@@ -235,6 +253,8 @@ export class RemoteSyncInterpolator {
             playerId: track.playerId,
             nickname: track.nickname,
             bikeId: track.bikeId,
+            bikeClass: track.bikeClass,
+            customization: track.customization,
             riderStyle: track.riderStyle,
             distanceM: s.d + s.v * extraSec,
             speedMps: s.v,
@@ -269,6 +289,8 @@ export class RemoteSyncInterpolator {
             playerId: track.playerId,
             nickname: track.nickname,
             bikeId: track.bikeId,
+            bikeClass: track.bikeClass,
+            customization: track.customization,
             riderStyle: track.riderStyle,
             distanceM: lerp(a.state.d, b.state.d, alpha),
             speedMps,

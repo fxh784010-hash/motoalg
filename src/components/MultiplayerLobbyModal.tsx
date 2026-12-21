@@ -13,8 +13,9 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { BIKES, BIKE_CLASS_LABELS_AR } from '../game/bikes';
 import { getBikeSpec } from '../game/storage';
-import type { BikeModelId, RiderStyleId } from '../game/types';
+import type { BikeCustomization, BikeModelId, RiderStyleId } from '../game/types';
 import {
   multiplayerClient,
   type MultiplayerClientState,
@@ -24,12 +25,14 @@ import type { MatchSize } from '../multiplayer/protocol';
 interface MultiplayerLobbyModalProps {
   selectedBike: BikeModelId;
   selectedRider: RiderStyleId;
+  selectedCustomization?: BikeCustomization;
   onClose: () => void;
 }
 
 export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   selectedBike,
   selectedRider,
+  selectedCustomization,
   onClose,
 }) => {
   const [mp, setMp] = useState<MultiplayerClientState>(() => multiplayerClient.getState());
@@ -48,7 +51,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   useEffect(() => {
     const initial = multiplayerClient.getState();
     if ((initial.status === 'disconnected' || initial.status === 'error') && initial.serverConfigured) {
-      multiplayerClient.connect(selectedBike, selectedRider);
+      multiplayerClient.connect(selectedBike, selectedRider, selectedCustomization);
     }
     return multiplayerClient.subscribe((next) => {
       setMp(next);
@@ -104,7 +107,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     e.preventDefault();
     multiplayerClient.setNickname(nicknameDraft);
     if (mp.serverConfigured) {
-      multiplayerClient.connect(selectedBike, selectedRider);
+      multiplayerClient.connect(selectedBike, selectedRider, selectedCustomization);
     }
   };
 
@@ -218,7 +221,11 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
 
           <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <span>
-              Selected Bike: <span className="text-white font-semibold">{getBikeSpec(selectedBike).name}</span>
+              Selected Bike:{' '}
+              <span className="text-white font-semibold">{getBikeSpec(selectedBike).name}</span>{' '}
+              <span className="text-emerald-300 font-semibold">
+                ({BIKE_CLASS_LABELS_AR[BIKES[selectedBike].bikeClass]})
+              </span>
             </span>
             <span>
               Rider ID: <span className="font-mono-num text-slate-300">{mp.identity.playerId}</span>
@@ -269,7 +276,8 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                         )}
                       </div>
                       <div className="text-[11px] text-slate-400">
-                        {getBikeSpec(r.bikeId).name} · {r.topSpeedKmh} km/h · {r.wheelieScore} pts
+                        {getBikeSpec(r.bikeId).name} ·{' '}
+                        {BIKE_CLASS_LABELS_AR[r.bikeClass ?? BIKES[r.bikeId].bikeClass]} · {r.topSpeedKmh} km/h · {r.wheelieScore} pts
                       </div>
                     </div>
                   </div>
@@ -324,7 +332,13 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => multiplayerClient.syncBikeSelection(selectedBike, selectedRider)}
+                  onClick={() =>
+                    multiplayerClient.syncBikeSelection(
+                      selectedBike,
+                      selectedRider,
+                      selectedCustomization
+                    )
+                  }
                   className="px-3 py-2 rounded-lg bg-[#162336] hover:bg-[#1E304A] border border-slate-600 text-xs font-semibold text-slate-200 cursor-pointer"
                 >
                   Sync Current Bike
@@ -359,7 +373,10 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                       )}
                     </div>
                     <div className="text-xs text-slate-400">
-                      Lane {p.laneSlot + 1} · {getBikeSpec(p.bikeId).name}
+                      Lane {p.laneSlot + 1} · {getBikeSpec(p.bikeId).name} ·{' '}
+                      <span className="text-emerald-300">
+                        {BIKE_CLASS_LABELS_AR[p.bikeClass ?? BIKES[p.bikeId].bikeClass]}
+                      </span>
                     </div>
                   </div>
 
@@ -433,7 +450,12 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                       type="button"
                       disabled={!isConnected}
                       onClick={() =>
-                        multiplayerClient.joinMatchmaking(size, selectedBike, selectedRider)
+                        multiplayerClient.joinMatchmaking(
+                          size,
+                          selectedBike,
+                          selectedRider,
+                          selectedCustomization
+                        )
                       }
                       className="py-2.5 px-3 rounded-lg bg-[#007A3D] hover:bg-[#008F48] disabled:opacity-40 text-white font-display font-bold italic text-base tracking-wide cursor-pointer disabled:cursor-not-allowed transition"
                     >
@@ -458,7 +480,12 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                     type="button"
                     disabled={!isConnected}
                     onClick={() =>
-                      multiplayerClient.createRoom(size, selectedBike, selectedRider)
+                      multiplayerClient.createRoom(
+                        size,
+                        selectedBike,
+                        selectedRider,
+                        selectedCustomization
+                      )
                     }
                     className="py-2 px-3 rounded-lg bg-[#162336] hover:bg-[#1E304A] disabled:opacity-40 border border-slate-600 text-white text-xs font-bold cursor-pointer disabled:cursor-not-allowed transition"
                   >
@@ -471,7 +498,12 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (isConnected && joinCode.trim()) {
-                    multiplayerClient.joinRoom(joinCode, selectedBike, selectedRider);
+                    multiplayerClient.joinRoom(
+                      joinCode,
+                      selectedBike,
+                      selectedRider,
+                      selectedCustomization
+                    );
                   }
                 }}
                 className="flex items-center gap-2 pt-0.5"

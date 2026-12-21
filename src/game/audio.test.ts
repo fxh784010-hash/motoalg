@@ -12,8 +12,16 @@ import {
   TEMP_WAV_ASSETS,
 } from './audioProfiles';
 
-test('four independent motorcycle audio profiles exist with all 7 separate asset slots and honest temporary placeholder flags', () => {
-  assert.deepEqual(Object.keys(AUDIO_PROFILES).sort(), ['driver_rr', 'peugeot_103', 'tmax', 'vms']);
+test('seven motorcycle audio profiles exist (4 base + 3 derived) with all 7 separate asset slots', () => {
+  assert.deepEqual(Object.keys(AUDIO_PROFILES).sort(), [
+    'driver_rr',
+    'naked_triple',
+    'peugeot_103',
+    'peugeot_vogue',
+    'sym_fiddle3',
+    'tmax',
+    'vms',
+  ]);
 
   for (const profile of Object.values(AUDIO_PROFILES)) {
     for (const { key } of AUDIO_SLOT_LABELS) {
@@ -131,10 +139,70 @@ test('master and individual volume settings compute correctly and mute silences 
   assert.equal(muted.engine, 0.9);
 });
 
-test('resolveAudioProfileId maps bikes accurately and honors manual profile override', () => {
+test('resolveAudioProfileId maps all 6 bikes accurately and honors manual profile override', () => {
   assert.equal(resolveAudioProfileId('tmax', 'auto'), 'tmax');
   assert.equal(resolveAudioProfileId('driver_rr', 'auto'), 'driver_rr');
-  assert.equal(resolveAudioProfileId('driver_sport', 'auto'), 'driver_rr');
+  assert.equal(resolveAudioProfileId('driver_sport', 'auto'), 'vms');
+  assert.equal(resolveAudioProfileId('sym_fiddle3', 'auto'), 'sym_fiddle3');
+  assert.equal(resolveAudioProfileId('naked_triple', 'auto'), 'naked_triple');
+  assert.equal(resolveAudioProfileId('peugeot_vogue', 'auto'), 'peugeot_vogue');
   assert.equal(resolveAudioProfileId('tmax', 'vms'), 'vms');
   assert.equal(resolveAudioProfileId('tmax', 'peugeot_103'), 'peugeot_103');
+});
+
+test('derived audio profiles inherit existing WAV assets and model 6-speed shifts, CVT hold, and limiter bounce', () => {
+  assert.equal(AUDIO_PROFILES.peugeot_vogue.derivedFrom, 'peugeot_103');
+  assert.equal(AUDIO_PROFILES.sym_fiddle3.derivedFrom, 'tmax');
+  assert.equal(AUDIO_PROFILES.naked_triple.derivedFrom, 'driver_rr');
+  assert.equal(AUDIO_PROFILES.naked_triple.transform?.gearCount, 6);
+
+  const g1 = computeEngineMix(AUDIO_PROFILES.naked_triple, {
+    speedKmh: 40,
+    maxSpeedKmh: 235,
+    throttle: 1,
+    brakePressure: 0,
+    isWheelie: false,
+  });
+  const g5 = computeEngineMix(AUDIO_PROFILES.naked_triple, {
+    speedKmh: 195,
+    maxSpeedKmh: 235,
+    throttle: 1,
+    brakePressure: 0,
+    isWheelie: false,
+  });
+  assert.ok((g5.gearIndex ?? 0) > (g1.gearIndex ?? 0));
+
+  const cvtLow = computeEngineMix(AUDIO_PROFILES.sym_fiddle3, {
+    speedKmh: 30,
+    maxSpeedKmh: 105,
+    throttle: 1,
+    brakePressure: 0,
+    isWheelie: false,
+  });
+  const cvtMid = computeEngineMix(AUDIO_PROFILES.sym_fiddle3, {
+    speedKmh: 75,
+    maxSpeedKmh: 105,
+    throttle: 1,
+    brakePressure: 0,
+    isWheelie: false,
+  });
+  assert.ok(cvtMid.rpmNormalized >= cvtLow.rpmNormalized - 0.05);
+
+  const limA = computeEngineMix(AUDIO_PROFILES.naked_triple, {
+    speedKmh: 230,
+    maxSpeedKmh: 235,
+    throttle: 1,
+    brakePressure: 0,
+    isWheelie: true,
+    timeSec: 0.0,
+  });
+  const limB = computeEngineMix(AUDIO_PROFILES.naked_triple, {
+    speedKmh: 230,
+    maxSpeedKmh: 235,
+    throttle: 1,
+    brakePressure: 0,
+    isWheelie: true,
+    timeSec: 0.05,
+  });
+  assert.ok(limA.rpmNormalized > 0.8 && limB.rpmNormalized > 0.8);
 });

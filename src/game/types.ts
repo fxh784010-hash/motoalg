@@ -1,15 +1,48 @@
 export type GameScreenState =
   | 'loading'
   | 'title'
+  | 'showroom'
   | 'garage'
   | 'playing'
+  | 'test_ride'
   | 'paused'
   | 'victory'
   | 'gameover'
   | 'prison'
   | 'chase_results';
 
-export type BikeModelId = 'driver_rr' | 'driver_sport' | 'tmax';
+export type BikeModelId =
+  | 'driver_rr'
+  | 'driver_sport'
+  | 'tmax'
+  | 'sym_fiddle3'
+  | 'naked_triple'
+  | 'peugeot_vogue';
+
+export type BikeClass = 'Moped' | 'Scooter' | 'Naked' | 'Maxi-scooter';
+
+export type PaintFinish = 'gloss' | 'matte' | 'metallic' | 'chrome';
+
+export type RimColorId = 'gold' | 'black' | 'silver' | 'red' | 'blue' | 'white';
+
+export type LiveryId =
+  | 'stock'
+  | 'racing_stripes'
+  | 'algerian_flag'
+  | 'carbon'
+  | 'retro_two_tone'
+  | 'street_graffiti';
+
+export interface BikeCustomization {
+  color: string; // hex #RRGGBB
+  finish: PaintFinish;
+  rimColor: RimColorId;
+  livery: LiveryId;
+  /** @deprecated Legacy saved-data field — numbers and plates are no longer rendered on bikes */
+  racingNumber?: string;
+  /** @deprecated Legacy saved-data field — numbers and plates are no longer rendered on bikes */
+  wilaya?: string;
+}
 
 export type RiderStyleId = 'track_black' | 'track_blue' | 'vest_blue';
 
@@ -24,18 +57,42 @@ export interface UpgradeLevels {
 export interface BikeModelSpec {
   id: BikeModelId;
   name: string;
+  nameAr: string;
+  bikeClass: BikeClass;
   tagline: string;
+  descriptionAr: string;
+  specialTag?: string;
+  isNew?: boolean;
+  displacement: string;
+  transmission: string;
+  gears: number;
   unlockCost: number;
   baseTopSpeedKmh: number;
   baseAccel: number;
   baseBalance: number;
   baseWheelieEase: number;
+  baseBraking: number;
+  weightKg: number;
   wheelRadiusM: number;
   maxDialKmh: number;
+  raceDistanceM: number;
+  uprightRider?: boolean;
   defaultRiderStyle: RiderStyleId;
+  assetDir: string;
+  fallbackPhotoUrl: string;
+  defaultColor: string;
+  defaultRimColor: RimColorId;
+  audioProfileId: AudioProfileId;
 }
 
-export type AudioProfileId = 'tmax' | 'driver_rr' | 'vms' | 'peugeot_103';
+export type AudioProfileId =
+  | 'tmax'
+  | 'driver_rr'
+  | 'vms'
+  | 'peugeot_103'
+  | 'sym_fiddle3'
+  | 'naked_triple'
+  | 'peugeot_vogue';
 
 export interface AudioVolumeSettings {
   master: number; // 0..1
@@ -54,6 +111,8 @@ export interface GarageSaveData {
   selectedBike: BikeModelId;
   selectedRider: RiderStyleId;
   upgrades: Record<BikeModelId, UpgradeLevels>;
+  customizations: Record<BikeModelId, BikeCustomization>;
+  unlockedFinishes: PaintFinish[];
   muted: boolean;
   audio: AudioVolumeSettings;
 }
@@ -70,6 +129,8 @@ export interface BikeStats {
   suspensionDamp: number;
   wheelRadiusM: number;
   maxDialKmh: number;
+  weightKg: number;
+  gears: number;
 }
 
 export interface InputState {
@@ -118,6 +179,8 @@ export interface AiRacer {
   name: string;
   bikeId: BikeModelId;
   riderStyle: RiderStyleId;
+  customization?: BikeCustomization;
+  audioProfileId?: AudioProfileId;
   distanceM: number;
   lanePos: number;
   laneVel?: number;

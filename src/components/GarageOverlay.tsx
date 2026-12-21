@@ -11,6 +11,8 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
+import { audioEngine } from '../game/audio';
+import { BIKES, BIKE_CLASS_LABELS_AR } from '../game/bikes';
 import { computeBikeStats } from '../game/physics';
 import { formatPrisonShort } from '../game/policeChase';
 import {
@@ -78,7 +80,8 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
   const prevBike = BIKE_MODELS[(currentIdx - 1 + BIKE_MODELS.length) % BIKE_MODELS.length];
   const nextBike = BIKE_MODELS[(currentIdx + 1) % BIKE_MODELS.length];
 
-  const topSpeedPct = Math.min(100, Math.round((stats.maxSpeedKmh / 210) * 100));
+  const bikeMeta = BIKES[viewingBike];
+  const topSpeedPct = Math.min(100, Math.round((stats.maxSpeedKmh / 260) * 100));
   const balancePct = Math.min(100, spec.baseBalance + (upgrades.tires - 1) * 2);
   const wheeliePct = Math.min(100, spec.baseWheelieEase + (upgrades.cvt - 1) * 2);
 
@@ -257,8 +260,10 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
             <h1 className="font-display font-extrabold italic text-lg sm:text-xl lg:text-3xl tracking-wider text-white drop-shadow-[0_0_8px_rgba(220,38,38,0.85)] leading-none truncate">
               {spec.name}
             </h1>
-            <div className="hidden lg:block text-[10px] text-slate-400 truncate max-w-[180px]">
-              {spec.tagline}
+            <div className="text-[9px] lg:text-[10px] text-emerald-300/90 font-semibold truncate max-w-[180px] flex items-center justify-center gap-1.5 mt-0.5">
+              <span>{BIKE_CLASS_LABELS_AR[bikeMeta.bikeClass]}</span>
+              <span className="text-slate-500">·</span>
+              <span className="text-slate-400">{bikeMeta.displacement}</span>
             </div>
           </div>
 
@@ -291,7 +296,10 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
           <button
             type="button"
             aria-label="Previous motorcycle"
-            onClick={() => onBrowseBike(prevBike.id)}
+            onClick={() => {
+              audioEngine.startIdlePreview(prevBike.id);
+              onBrowseBike(prevBike.id);
+            }}
             className="w-7 h-8 lg:w-9 lg:h-10 rounded-lg bg-[#151E2E] hover:bg-[#1E2C42] flex items-center justify-center text-amber-300 cursor-pointer"
           >
             <ChevronsLeft className="w-4 h-4 lg:w-5 lg:h-5" />
@@ -338,7 +346,10 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
           <button
             type="button"
             aria-label="Next motorcycle"
-            onClick={() => onBrowseBike(nextBike.id)}
+            onClick={() => {
+              audioEngine.startIdlePreview(nextBike.id);
+              onBrowseBike(nextBike.id);
+            }}
             className="w-7 h-8 lg:w-9 lg:h-10 rounded-lg bg-[#151E2E] hover:bg-[#1E2C42] flex items-center justify-center text-amber-300 cursor-pointer"
           >
             <ChevronsRight className="w-4 h-4 lg:w-5 lg:h-5" />

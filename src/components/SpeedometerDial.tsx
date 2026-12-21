@@ -74,11 +74,14 @@ const StaticDialCanvas = memo(({ maxDialKmh }: { maxDialKmh: number }) => {
     ctx.arc(CENTER, CENTER, 62, redStartRad, redEndRad);
     ctx.stroke();
 
+    const majorStep = maxDialKmh <= 100 ? 10 : maxDialKmh <= 160 ? 20 : 40;
+    const minorStep = majorStep / 2;
+
     // Minor ticks
     ctx.strokeStyle = '#94A3B8';
     ctx.lineWidth = 1.4;
-    for (let val = 0; val <= maxDialKmh; val += 10) {
-      if (val % 20 === 0) continue;
+    for (let val = 0; val <= maxDialKmh; val += minorStep) {
+      if (val % majorStep === 0) continue;
       const deg = START_ANGLE + (val / maxDialKmh) * SWEEP;
       const p1 = polar(deg, 65);
       const p2 = polar(deg, 59);
@@ -92,7 +95,7 @@ const StaticDialCanvas = memo(({ maxDialKmh }: { maxDialKmh: number }) => {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = "700 10.5px 'JetBrains Mono', monospace";
-    for (let val = 0; val <= maxDialKmh; val += 20) {
+    for (let val = 0; val <= maxDialKmh; val += majorStep) {
       const deg = START_ANGLE + (val / maxDialKmh) * SWEEP;
       const isRed = val >= maxDialKmh * 0.72;
       const p1 = polar(deg, 66);

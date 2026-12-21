@@ -1,10 +1,19 @@
 import { AUDIO_PROFILES, DEFAULT_AUDIO_VOLUME_SETTINGS } from './audioProfiles';
+import {
+  BIKES,
+  BIKE_ORDER,
+  PAINT_FINISHES,
+  getDefaultCustomization,
+  normalizeCustomization,
+} from './bikes';
 import type {
   AudioProfileId,
   AudioVolumeSettings,
+  BikeCustomization,
   BikeModelId,
   BikeModelSpec,
   GarageSaveData,
+  PaintFinish,
   PersistedPrisonState,
   RiderStyleId,
   UpgradeLevels,
@@ -13,47 +22,7 @@ import type {
 export const SAVE_STORAGE_KEY = 'FX_MOTO_ALGERIA_V3';
 export const PRISON_STORAGE_KEY = 'FX_MOTO_ALGERIA_PRISON_V1';
 
-export const BIKE_MODELS: BikeModelSpec[] = [
-  {
-    id: 'driver_rr',
-    name: 'DRIVER RR',
-    tagline: 'Black & Red Street Underbone',
-    unlockCost: 0,
-    baseTopSpeedKmh: 158,
-    baseAccel: 26,
-    baseBalance: 90,
-    baseWheelieEase: 88,
-    wheelRadiusM: 0.25,
-    maxDialKmh: 180,
-    defaultRiderStyle: 'track_blue',
-  },
-  {
-    id: 'driver_sport',
-    name: 'DRIVER SPORT',
-    tagline: 'Ecstar Black & Crimson Sport Scooter',
-    unlockCost: 650,
-    baseTopSpeedKmh: 166,
-    baseAccel: 28,
-    baseBalance: 92,
-    baseWheelieEase: 91,
-    wheelRadiusM: 0.24,
-    maxDialKmh: 180,
-    defaultRiderStyle: 'vest_blue',
-  },
-  {
-    id: 'tmax',
-    name: 'TMAX',
-    tagline: 'Matte Black & Gold Twin-Cylinder Maxi',
-    unlockCost: 1200,
-    baseTopSpeedKmh: 180,
-    baseAccel: 30,
-    baseBalance: 89,
-    baseWheelieEase: 85,
-    wheelRadiusM: 0.27,
-    maxDialKmh: 200,
-    defaultRiderStyle: 'track_black',
-  },
-];
+export const BIKE_MODELS: BikeModelSpec[] = BIKE_ORDER.map((id) => BIKES[id]);
 
 export const RIDER_STYLES: { id: RiderStyleId; label: string; swatch: string; helmetImg: string }[] = [
   {
@@ -92,7 +61,7 @@ export const UPGRADE_SPECS: UpgradeSpec[] = [
 ];
 
 export function getBikeSpec(id: BikeModelId): BikeModelSpec {
-  return BIKE_MODELS.find((b) => b.id === id) ?? BIKE_MODELS[0];
+  return BIKES[id] ?? BIKES.tmax;
 }
 
 export function getUpgradeCost(key: keyof UpgradeLevels, currentLevel: number): number {
@@ -109,18 +78,39 @@ const DEFAULT_UPGRADES: UpgradeLevels = {
   oil: 1,
 };
 
+function buildDefaultUpgradesMap(): Record<BikeModelId, UpgradeLevels> {
+  return {
+    tmax: { ...DEFAULT_UPGRADES },
+    sym_fiddle3: { ...DEFAULT_UPGRADES },
+    naked_triple: { ...DEFAULT_UPGRADES },
+    peugeot_vogue: { ...DEFAULT_UPGRADES },
+    driver_rr: { ...DEFAULT_UPGRADES },
+    driver_sport: { ...DEFAULT_UPGRADES },
+  };
+}
+
+function buildDefaultCustomizationsMap(): Record<BikeModelId, BikeCustomization> {
+  return {
+    tmax: getDefaultCustomization('tmax'),
+    sym_fiddle3: getDefaultCustomization('sym_fiddle3'),
+    naked_triple: getDefaultCustomization('naked_triple'),
+    peugeot_vogue: getDefaultCustomization('peugeot_vogue'),
+    driver_rr: getDefaultCustomization('driver_rr'),
+    driver_sport: getDefaultCustomization('driver_sport'),
+  };
+}
+
 export const DEFAULT_SAVE_DATA: GarageSaveData = {
   dinars: 1500,
   bestTimeSec: null,
   wins: 0,
-  unlockedBikes: ['driver_rr'],
-  selectedBike: 'driver_rr',
-  selectedRider: 'track_blue',
-  upgrades: {
-    driver_rr: { ...DEFAULT_UPGRADES },
-    driver_sport: { ...DEFAULT_UPGRADES },
-    tmax: { ...DEFAULT_UPGRADES },
-  },
+  // First bike (TMAX) is free & owned; driver_rr stays unlocked to preserve existing player progress
+  unlockedBikes: ['tmax', 'driver_rr'],
+  selectedBike: 'tmax',
+  selectedRider: 'track_black',
+  upgrades: buildDefaultUpgradesMap(),
+  customizations: buildDefaultCustomizationsMap(),
+  unlockedFinishes: ['gloss', 'matte'],
   muted: false,
   audio: { ...DEFAULT_AUDIO_VOLUME_SETTINGS },
 };
@@ -173,13 +163,32 @@ export function loadSaveData(): GarageSaveData {
     const selectedBike: BikeModelId =
       parsed.selectedBike && BIKE_MODELS.some((b) => b.id === parsed.selectedBike)
         ? parsed.selectedBike
-        : 'driver_rr';
+        : 'tmax';
 
-    const validUnlocked = Array.isArray(parsed.unlockedBikes)
-      ? parsed.unlockedBikes.filter((id): id is BikeModelId =>
-          BIKE_MODELS.some((b) => b.id === id)
-        )
-      : [];
+    const validUnlockedSet = new Set<BikeModelId>(['tmax', 'driver_rr']);
+    if (Array.isArray(parsed.unlockedBikes)) {
+      for (const id of parsed.unlockedBikes) {
+        if (BIKE_MODELS.some((b) => b.id === id)) {
+          validUnlockedSet.add(id as BikeModelId);
+        }
+      }
+    }
+
+    const upgrades = buildDefaultUpgradesMap();
+    const customizations = buildDefaultCustomizationsMap();
+    for (const id of BIKE_ORDER) {
+      upgrades[id] = normalizeUpgrades(parsed.upgrades?.[id]);
+      customizations[id] = normalizeCustomization(id, parsed.customizations?.[id]);
+    }
+
+    const finishSet = new Set<PaintFinish>(['gloss', 'matte']);
+    if (Array.isArray(parsed.unlockedFinishes)) {
+      for (const f of parsed.unlockedFinishes) {
+        if (PAINT_FINISHES.some((opt) => opt.id === f)) {
+          finishSet.add(f as PaintFinish);
+        }
+      }
+    }
 
     return {
       dinars:
@@ -188,17 +197,15 @@ export function loadSaveData(): GarageSaveData {
           : DEFAULT_SAVE_DATA.dinars,
       bestTimeSec: typeof parsed.bestTimeSec === 'number' ? parsed.bestTimeSec : null,
       wins: typeof parsed.wins === 'number' ? Math.max(0, Math.floor(parsed.wins)) : 0,
-      unlockedBikes: validUnlocked.length > 0 ? validUnlocked : ['driver_rr'],
+      unlockedBikes: Array.from(validUnlockedSet),
       selectedBike,
       selectedRider:
         parsed.selectedRider && RIDER_STYLES.some((r) => r.id === parsed.selectedRider)
           ? parsed.selectedRider
-          : 'track_blue',
-      upgrades: {
-        driver_rr: normalizeUpgrades(parsed.upgrades?.driver_rr),
-        driver_sport: normalizeUpgrades(parsed.upgrades?.driver_sport),
-        tmax: normalizeUpgrades(parsed.upgrades?.tmax),
-      },
+          : 'track_black',
+      upgrades,
+      customizations,
+      unlockedFinishes: Array.from(finishSet),
       muted: Boolean(parsed.muted),
       audio: normalizeAudioSettings(parsed.audio),
     };

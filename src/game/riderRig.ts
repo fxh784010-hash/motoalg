@@ -1,3 +1,4 @@
+import { BIKES } from './bikes';
 import type { BikeModelId, RiderStyleId } from './types';
 
 export interface Vec2 {
@@ -37,6 +38,27 @@ export const BIKE_ANCHORS: Record<BikeModelId, BikeAnchors> = {
     grip: { x: 336, y: 40 },
     footpeg: { x: 332, y: 224 },
     rearWheelContact: { x: 95, y: 330 },
+  },
+  // public/bikes/sym_fiddle3/body.png (640x417) — rear axle (108, 336), rearRadius 78
+  sym_fiddle3: {
+    seat: { x: 230, y: 150 },
+    grip: { x: 412, y: 76 },
+    footpeg: { x: 380, y: 316 },
+    rearWheelContact: { x: 108, y: 414 },
+  },
+  // public/bikes/naked_triple/body.png (601x320) — rear axle (130, 240), rearRadius 78
+  naked_triple: {
+    seat: { x: 236, y: 128 },
+    grip: { x: 384, y: 58 },
+    footpeg: { x: 294, y: 212 },
+    rearWheelContact: { x: 130, y: 318 },
+  },
+  // public/bikes/peugeot_vogue/body.png (605x320) — rear axle (122, 238), rearRadius 81
+  peugeot_vogue: {
+    seat: { x: 216, y: 102 },
+    grip: { x: 388, y: 48 },
+    footpeg: { x: 314, y: 260 },
+    rearWheelContact: { x: 122, y: 319 },
   },
 };
 
@@ -218,10 +240,14 @@ export function computeRiderAttachment(input: RiderAttachmentInput): RiderAttach
 
   // Rider follows ~85% of bike wheelie pitch in world space -> +15% counter-angle in bike-local space,
   // plus subtle spring lean for accel/brake/tuck, clamped so raw hand offset stays within 14 px.
+  const bikeSpec = BIKES[input.bikeId];
+  const isUpright = Boolean(bikeSpec?.uprightRider);
   const counterFollowDeg =
     Math.max(0, input.wheelieAngleDeg) * (1 - RIDER_ATTACH_CONFIG.wheeliePitchFollow);
-  const springContribution = input.springLeanDeg * 0.22;
-  const speedTuck = Math.max(0, Math.min(2.2, (input.speedKmh - 75) * 0.02));
+  const springContribution = input.springLeanDeg * (isUpright ? 0.14 : 0.22);
+  const speedTuck = isUpright
+    ? Math.max(0, Math.min(0.6, (input.speedKmh - 80) * 0.01))
+    : Math.max(0, Math.min(2.2, (input.speedKmh - 75) * 0.02));
   const steerTilt = input.steerDeg * 0.025;
   const localDeltaDeg = Math.max(
     -RIDER_ATTACH_CONFIG.maxLocalCounterDeg,

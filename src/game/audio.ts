@@ -51,10 +51,13 @@ interface EngineSessionNodes {
   hpf: BiquadFilterNode;
   lowShelf: BiquadFilterNode;
   presence: BiquadFilterNode;
+  resonantPeak: BiquadFilterNode | null;
   dynamicLpf: BiquadFilterNode;
   idleCadenceGain: GainNode;
   idleLfoOsc: OscillatorNode;
   idleLfoGain: GainNode;
+  subOsc: OscillatorNode | null;
+  subGain: GainNode | null;
   tireNoiseSource: AudioBufferSourceNode;
   tireFilter: BiquadFilterNode;
   tireGain: GainNode;
@@ -79,10 +82,13 @@ function makeDriveCurve(amount: number): Float32Array<ArrayBuffer> {
 class MotoAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterCompressor: DynamicsCompressorNode | null = null;
   private engineBus: GainNode | null = null;
   private popBus: GainNode | null = null;
   private ignitionBus: GainNode | null = null;
   private sfxBus: GainNode | null = null;
+  private activeOneShotVoices = 0;
+  private readonly maxVoices = 12;
 
   private muted = false;
   private volumeSettings: AudioVolumeSettings = { ...DEFAULT_AUDIO_VOLUME_SETTINGS };
@@ -231,6 +237,10 @@ class MotoAudioEngine {
       this.ctx = new AudioCtx({ latencyHint: 'interactive' });
 
       this.masterGain = this.ctx.createGain();
+      this.masterCompressor =
+        typeof this.ctx.createDynamicsCompressor === 'function'
+          ? this.ctx.createDynamicsCompressor()
+          : null;
       this.engineBus = this.ctx.createGain();
       this.popBus = this.ctx.createGain();
       this.ignitionBus = this.ctx.createGain();
@@ -240,7 +250,17 @@ class MotoAudioEngine {
       this.popBus.connect(this.masterGain);
       this.ignitionBus.connect(this.masterGain);
       this.sfxBus.connect(this.masterGain);
-      this.masterGain.connect(this.ctx.destination);
+      if (this.masterCompressor) {
+        this.masterCompressor.threshold.setValueAtTime(-14, this.ctx.currentTime);
+        this.masterCompressor.knee.setValueAtTime(18, this.ctx.currentTime);
+        this.masterCompressor.ratio.setValueAtTime(6, this.ctx.currentTime);
+        this.masterCompressor.attack.setValueAtTime(0.006, this.ctx.currentTime);
+        this.masterCompressor.release.setValueAtTime(0.14, this.ctx.currentTime);
+        this.masterGain.connect(this.masterCompressor);
+        this.masterCompressor.connect(this.ctx.destination);
+      } else {
+        this.masterGain.connect(this.ctx.destination);
+      }
 
       this.applyBusVolumes();
     }
@@ -492,22 +512,47 @@ class MotoAudioEngine {
       shaper.oversample = '2x';
 
       const sessionGain = this.ctx.createGain();
+      const targetVol = 0.95 * (profile.transform?.volumeScale ?? 1.0);
       sessionGain.gain.setValueAtTime(0.0001, now);
       // Smooth startup fade-in into idle
-      sessionGain.gain.setTargetAtTime(0.95, now + 0.1, 0.16);
+      sessionGain.gain.setTargetAtTime(targetVol, now + 0.1, 0.16);
 
-      // Natural "tak tak tak" idle cadence LFO gain stage (fades out cleanly as RPM climbs)
+      // Optional resonant ringing peak for 2-stroke moped / aggressive triple rasp
+      let resonantPeak: BiquadFilterNode | null = null;
+      if (profile.transform?.resonantBandHz) {
+        resonantPeak = this.ctx.createBiquadFilter();
+        resonantPeak.type = 'peaking';
+        resonantPeak.frequency.setValueAtTime(profile.transform.resonantBandHz, now);
+        resonantPeak.Q.setValueAtTime(profile.transform.resonantBandQ ?? 2.6, now);
+        resonantPeak.gain.setValueAtTime(profile.transform.resonantBandDb ?? 6.0, now);
+      }
+
+      // Natural "tak tak tak" idle cadence / AM firing pulse LFO (fades out cleanly as RPM climbs)
       const idleCadenceGain = this.ctx.createGain();
       idleCadenceGain.gain.setValueAtTime(1.0, now);
       const idleLfoOsc = this.ctx.createOscillator();
       const idleLfoGain = this.ctx.createGain();
       idleLfoOsc.type = 'sine';
-      idleLfoOsc.frequency.setValueAtTime(profile.idleCadenceHz, now);
-      idleLfoGain.gain.setValueAtTime(profile.idlePulseDepth, now);
+      idleLfoOsc.frequency.setValueAtTime(profile.transform?.amFreqHz ?? profile.idleCadenceHz, now);
+      idleLfoGain.gain.setValueAtTime(profile.transform?.amDepth ?? profile.idlePulseDepth, now);
       idleLfoOsc.connect(idleLfoGain);
       idleLfoGain.connect(idleCadenceGain.gain);
       idleCadenceGain.connect(hpf);
       idleLfoOsc.start(now);
+
+      // Optional pre-allocated sub-oscillator for 3-cylinder deep growl (zero per-frame allocation)
+      let subOsc: OscillatorNode | null = null;
+      let subGain: GainNode | null = null;
+      if (profile.transform?.subOscLevel && profile.transform.subOscLevel > 0) {
+        subOsc = this.ctx.createOscillator();
+        subGain = this.ctx.createGain();
+        subOsc.type = 'triangle';
+        subOsc.frequency.setValueAtTime(42, now);
+        subGain.gain.setValueAtTime(0.0001, now);
+        subOsc.connect(subGain);
+        subGain.connect(dynamicLpf);
+        subOsc.start(now);
+      }
 
       // Pooled continuous tire friction / burnout screech channel on sfxBus
       const tireNoiseSource = this.ctx.createBufferSource();
@@ -528,9 +573,22 @@ class MotoAudioEngine {
       const fallbackOsc = this.ctx.createOscillator();
       const fallbackSub = this.ctx.createOscillator();
       const fallbackGain = this.ctx.createGain();
-      fallbackOsc.type = profile.id === 'peugeot_103' ? 'sawtooth' : 'triangle';
+      fallbackOsc.type =
+        profile.id === 'peugeot_103' || profile.id === 'peugeot_vogue' ? 'sawtooth' : 'triangle';
       const fallbackFreq =
-        profile.id === 'tmax' ? 48 : profile.id === 'driver_rr' ? 66 : profile.id === 'vms' ? 58 : 92;
+        profile.id === 'tmax'
+          ? 48
+          : profile.id === 'sym_fiddle3'
+            ? 56
+            : profile.id === 'naked_triple'
+              ? 52
+              : profile.id === 'driver_rr'
+                ? 66
+                : profile.id === 'vms'
+                  ? 58
+                  : profile.id === 'peugeot_vogue'
+                    ? 124
+                    : 92;
       fallbackOsc.frequency.setValueAtTime(fallbackFreq, now);
       fallbackSub.type = 'sine';
       fallbackSub.frequency.setValueAtTime(fallbackFreq * 0.5, now);
@@ -544,7 +602,12 @@ class MotoAudioEngine {
 
       hpf.connect(lowShelf);
       lowShelf.connect(presence);
-      presence.connect(shaper);
+      if (resonantPeak) {
+        presence.connect(resonantPeak);
+        resonantPeak.connect(shaper);
+      } else {
+        presence.connect(shaper);
+      }
       shaper.connect(dynamicLpf);
       dynamicLpf.connect(sessionGain);
       sessionGain.connect(this.engineBus);
@@ -556,10 +619,13 @@ class MotoAudioEngine {
         hpf,
         lowShelf,
         presence,
+        resonantPeak,
         dynamicLpf,
         idleCadenceGain,
         idleLfoOsc,
         idleLfoGain,
+        subOsc,
+        subGain,
         tireNoiseSource,
         tireFilter,
         tireGain,
@@ -591,12 +657,23 @@ class MotoAudioEngine {
       return;
     }
 
-    s.sessionGain.gain.setTargetAtTime(0.95, now, 0.08);
-    const mix = computeEngineMix(s.profile, input);
+    const targetVol = 0.95 * (s.profile.transform?.volumeScale ?? 1.0);
+    s.sessionGain.gain.setTargetAtTime(targetVol, now, 0.08);
+    const mix = computeEngineMix(s.profile, { ...input, timeSec: now });
     this.currentRpm = mix.rpmNormalized;
 
     // Modulate idle "tak tak tak" cadence depth (prominent at idle, smooths out as RPM climbs)
     s.idleLfoGain.gain.setTargetAtTime(mix.idlePulseDepth, now, 0.06);
+
+    // Modulate pre-allocated 3-cyl sub-oscillator for deeper triple rumble
+    if (s.subOsc && s.subGain && s.profile.transform?.subOscLevel) {
+      s.subOsc.frequency.setTargetAtTime(34 + mix.rpmNormalized * 62, now, 0.05);
+      s.subGain.gain.setTargetAtTime(
+        s.profile.transform.subOscLevel * (0.35 + mix.rpmNormalized * 0.65) * 0.25,
+        now,
+        0.06
+      );
+    }
 
     // Modulate continuous tire brake friction or stationary burnout screech
     const tireTargetGain = Math.max(mix.brakeSquealGain * 0.18, mix.burnoutScreechGain * 0.24);
@@ -667,7 +744,8 @@ class MotoAudioEngine {
     const decelBand = input.throttle < 0.1 && mix.rpmNormalized > 0.32 ? Math.floor(mix.rpmNormalized * 4) : 0;
     const overrunStep = decelBand > 0 && this.prevRpmBand > decelBand;
 
-    if ((throttleChopped || brakeEntered || touchedDown || overrunStep) && nowMs - this.lastPopTimeMs > 290) {
+    const popCooldownMs = s.profile.transform?.decelCrackles ? 190 : 290;
+    if ((throttleChopped || brakeEntered || touchedDown || overrunStep) && nowMs - this.lastPopTimeMs > popCooldownMs) {
       this.lastPopTimeMs = nowMs;
       this.triggerExhaustPop(s.profile, mix.rpmNormalized);
     }
@@ -683,9 +761,10 @@ class MotoAudioEngine {
   ): void {
     if (this.muted || !this.ctx || !this.popBus) return;
     if (computeBusGains(this.volumeSettings, this.muted).exhaustPops <= 0.01) return;
+    if (this.activeOneShotVoices >= this.maxVoices) return;
 
     const now = this.ctx.currentTime;
-    const popCount = intensity > 0.68 ? 2 : 1;
+    const popCount = profile.transform?.decelCrackles && intensity > 0.65 ? 3 : intensity > 0.68 ? 2 : 1;
 
     for (let i = 0; i < popCount; i++) {
       const delay = i * (0.075 + Math.random() * 0.055);
@@ -714,6 +793,10 @@ class MotoAudioEngine {
         src.connect(bpf);
         bpf.connect(gain);
         gain.connect(this.popBus);
+        this.activeOneShotVoices++;
+        src.onended = () => {
+          this.activeOneShotVoices = Math.max(0, this.activeOneShotVoices - 1);
+        };
         src.start(now + delay);
         src.stop(now + delay + 0.2);
       } else {
@@ -727,6 +810,10 @@ class MotoAudioEngine {
         gain.gain.exponentialRampToValueAtTime(0.001, now + delay + 0.09);
         osc.connect(gain);
         gain.connect(this.popBus);
+        this.activeOneShotVoices++;
+        osc.onended = () => {
+          this.activeOneShotVoices = Math.max(0, this.activeOneShotVoices - 1);
+        };
         osc.start(now + delay);
         osc.stop(now + delay + 0.1);
       }
@@ -802,6 +889,7 @@ class MotoAudioEngine {
       setTimeout(() => {
         try {
           s.idleLfoOsc.stop();
+          s.subOsc?.stop();
           s.tireNoiseSource.stop();
           s.fallbackOsc.stop();
           s.fallbackSub.stop();
@@ -973,6 +1061,99 @@ class MotoAudioEngine {
     osc.stop(now + 0.06);
   }
 
+  /**
+   * Short synthesized confirmation chime when buying a bike or premium finish.
+   */
+  public playPurchase(): void {
+    if (this.muted) return;
+    if (computeBusGains(this.volumeSettings, this.muted).effects <= 0.01) return;
+    this.unlock();
+    if (!this.ctx || !this.sfxBus) return;
+
+    const now = this.ctx.currentTime;
+    const notes = [587.33, 880, 1174.66];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.sfxBus) return;
+      const start = now + idx * 0.065;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.14, start + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+      osc.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(start);
+      osc.stop(start + 0.26);
+    });
+  }
+
+  /**
+   * Plays selected bike idle preview softly in Showroom/Garage without interrupting race state.
+   */
+  public startIdlePreview(bikeId: BikeModelId): void {
+    if (this.muted) return;
+    this.currentBikeId = bikeId;
+    this.activeProfileId = resolveAudioProfileId(bikeId, this.volumeSettings.profileOverride);
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    if (!this.session || this.session.profile.id !== this.activeProfileId) {
+      this.startEngine(bikeId);
+    } else {
+      this.setRacePaused(false);
+    }
+    this.updateEngine({
+      speedKmh: 0,
+      maxSpeedKmh: 160,
+      throttle: 0,
+      brakePressure: 0,
+      isWheelie: false,
+      active: true,
+    });
+  }
+
+  /**
+   * Rev burst when tapping or holding the Showroom stage / REV button.
+   */
+  public revPreviewBurst(bikeId: BikeModelId, held: boolean): void {
+    this.unlock();
+    if (this.muted) return;
+    this.currentBikeId = bikeId;
+    this.activeProfileId = resolveAudioProfileId(bikeId, this.volumeSettings.profileOverride);
+    if (!this.session || this.session.profile.id !== this.activeProfileId) {
+      this.startEngine(bikeId);
+    } else {
+      this.setRacePaused(false);
+    }
+    if (this.previewTimer) {
+      clearTimeout(this.previewTimer);
+      this.previewTimer = null;
+    }
+    const profile = AUDIO_PROFILES[this.activeProfileId];
+    if (held) {
+      this.updateEngine({
+        speedKmh: 135,
+        maxSpeedKmh: 160,
+        throttle: 1,
+        brakePressure: 0,
+        isWheelie: true,
+        active: true,
+      });
+    } else {
+      this.updateEngine({
+        speedKmh: 0,
+        maxSpeedKmh: 160,
+        throttle: 0,
+        brakePressure: 0.25,
+        isWheelie: false,
+        active: true,
+      });
+      if (profile.transform?.brapOnRelease || profile.transform?.decelCrackles) {
+        this.triggerExhaustPop(profile, 0.85);
+      }
+    }
+  }
+
   private remoteVoices: {
     osc: OscillatorNode;
     filter: BiquadFilterNode;
@@ -987,6 +1168,7 @@ class MotoAudioEngine {
   public updateRemoteEngines(
     remotes: {
       bikeId: BikeModelId;
+      audioProfileId?: AudioProfileId;
       distanceM: number;
       speedKmh: number;
       maxSpeedKmh: number;
@@ -1051,8 +1233,8 @@ class MotoAudioEngine {
         continue;
       }
 
-      const profileId = resolveAudioProfileId(item.r.bikeId, 'auto');
-      const profile = AUDIO_PROFILES[profileId];
+      const profileId = item.r.audioProfileId ?? resolveAudioProfileId(item.r.bikeId, 'auto');
+      const profile = AUDIO_PROFILES[profileId] ?? AUDIO_PROFILES.tmax;
       const mix = computeEngineMix(profile, {
         speedKmh: item.r.speedKmh,
         maxSpeedKmh: item.r.maxSpeedKmh,
@@ -1064,9 +1246,21 @@ class MotoAudioEngine {
       });
 
       const baseHz =
-        profileId === 'tmax' ? 46 : profileId === 'driver_rr' ? 68 : profileId === 'vms' ? 58 : 96;
+        profileId === 'tmax'
+          ? 46
+          : profileId === 'sym_fiddle3'
+            ? 56
+            : profileId === 'naked_triple'
+              ? 52
+              : profileId === 'driver_rr'
+                ? 68
+                : profileId === 'vms'
+                  ? 58
+                  : profileId === 'peugeot_vogue'
+                    ? 124
+                    : 96;
       const prox = Math.max(0, 1 - item.dist / 110);
-      const vol = 0.055 * prox * prox * (0.55 + mix.rpmNormalized * 0.45);
+      const vol = 0.055 * (profile.transform?.volumeScale ?? 1) * prox * prox * (0.55 + mix.rpmNormalized * 0.45);
 
       voice.osc.frequency.setTargetAtTime(baseHz * (0.85 + mix.rpmNormalized * 1.45), now, 0.07);
       voice.filter.frequency.setTargetAtTime(Math.min(2400, mix.filterCutoffHz * 0.75), now, 0.08);

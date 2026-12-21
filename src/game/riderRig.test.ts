@@ -9,7 +9,14 @@ import {
 } from './riderRig';
 import type { BikeModelId, RiderStyleId } from './types';
 
-const BIKES: BikeModelId[] = ['tmax', 'driver_rr', 'driver_sport'];
+const BIKES: BikeModelId[] = [
+  'tmax',
+  'driver_rr',
+  'driver_sport',
+  'sym_fiddle3',
+  'naked_triple',
+  'peugeot_vogue',
+];
 const RIDERS: RiderStyleId[] = ['track_blue', 'track_black', 'vest_blue'];
 const CHASSIS_SCALE = 0.78;
 
@@ -78,7 +85,7 @@ test('computeRiderBaseFit places rider.HAND within 0.01 px of bike.GRIP at neutr
   for (const bikeId of BIKES) {
     for (const riderStyle of RIDERS) {
       const fit = computeRiderBaseFit(bikeId, riderStyle);
-      assert.ok(fit.baseScaleMult > 0.8 && fit.baseScaleMult < 1.5);
+      assert.ok(fit.baseScaleMult > 0.8 && fit.baseScaleMult < 1.85, `${bikeId}+${riderStyle}: baseScaleMult ${fit.baseScaleMult}`);
       const res = computeRiderAttachment({
         bikeId,
         riderStyle,
