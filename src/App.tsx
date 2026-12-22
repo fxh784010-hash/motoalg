@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AudioSettingsModal } from './components/AudioSettingsModal';
 import { GarageOverlay } from './components/GarageOverlay';
+import { HudLayoutEditor } from './components/HudLayoutEditor';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
 import { PrisonScreen } from './components/PrisonScreen';
@@ -14,6 +15,15 @@ import {
   normalizeCustomization,
   PAINT_FINISHES,
 } from './game/bikes';
+import {
+  DEFAULT_HUD_LAYOUT,
+  loadHudLayout,
+  loadLowQuality,
+  resetHudLayout,
+  saveHudLayout,
+  saveLowQuality,
+  type HudLayoutConfig,
+} from './game/hudLayout';
 import { FxMotoPhaserController } from './game/PhaserGame';
 import { RACE_LENGTH_M } from './game/physics';
 import { getSentenceSeconds } from './game/policeChase';
@@ -27,6 +37,11 @@ import {
   persistPrisonState,
   persistSaveData,
 } from './game/storage';
+import {
+  attemptBuyRiderSkin,
+  RIDER_SKIN_CONFIG,
+  validateOwnedRiders,
+} from './game/riderSkins';
 import { multiplayerClient, type ConnectionStatus } from './multiplayer/client';
 import type {
   AudioVolumeSettings,
@@ -39,7 +54,7 @@ import type {
   InputState,
   PaintFinish,
   PersistedPrisonState,
-  RiderStyleId,
+  RiderSkinId,
   RunSummary,
   UpgradeLevels,
 } from './game/types';
@@ -80,6 +95,9 @@ export default function App() {
   });
   const [timesArrested, setTimesArrested] = useState(() => loadPrisonState()?.timesArrested ?? 0);
   const [audioModalOpen, setAudioModalOpen] = useState(false);
+  const [hudEditorOpen, setHudEditorOpen] = useState(false);
+  const [hudLayout, setHudLayout] = useState<HudLayoutConfig>(() => loadHudLayout());
+  const [lowQuality, setLowQuality] = useState<boolean>(() => loadLowQuality());
   const [mpModalOpen, setMpModalOpen] = useState(false);
   const [isMultiplayerRace, setIsMultiplayerRace] = useState(false);
   const [headlightOn, setHeadlightOn] = useState(true);
@@ -326,6 +344,7 @@ export default function App() {
           );
           setScreen('title');
         }
+        ctrl.setLowQuality(loadLowQuality());
         ctrl.setOrientationPaused(window.innerHeight > window.innerWidth);
       },
       onHudUpdate: (snapshot) => setHud(snapshot),
@@ -492,6 +511,42 @@ export default function App() {
     });
   }, []);
 
+  const handleToggleLowQuality = useCallback(() => {
+    audioEngine.playClick();
+    setLowQuality((prev) => {
+      const next = !prev;
+      saveLowQuality(next);
+      controllerRef.current?.setLowQuality(next);
+      return next;
+    });
+  }, []);
+
+  const handleOpenHudEditor = useCallback(() => {
+    audioEngine.playClick();
+    setAudioModalOpen(false);
+    setHudEditorOpen(true);
+  }, []);
+
+  const handleSaveHudLayout = useCallback((nextLayout: HudLayoutConfig) => {
+    audioEngine.playClick();
+    const saved = nextLayout.customized ? saveHudLayout(nextLayout) : resetHudLayout();
+    setHudLayout(saved);
+    setHudEditorOpen(false);
+    if (resumeAfterAudioRef.current && screenRef.current === 'playing') {
+      resumeAfterAudioRef.current = false;
+      controllerRef.current?.setPaused(false);
+    }
+  }, []);
+
+  const handleCancelHudEditor = useCallback(() => {
+    audioEngine.playClick();
+    setHudEditorOpen(false);
+    if (resumeAfterAudioRef.current && screenRef.current === 'playing') {
+      resumeAfterAudioRef.current = false;
+      controllerRef.current?.setPaused(false);
+    }
+  }, []);
+
   const handleToggleFullscreen = useCallback(() => {
     audioEngine.playClick();
     if (!document.fullscreenElement) {
@@ -536,19 +591,94 @@ export default function App() {
     });
   }, []);
 
-  const handleSelectRider = useCallback(
-    (style: RiderStyleId) => {
+  const isBuyingRiderRef = useRef(false);
+
+  const handlePreviewRider = useCallback(
+    (skinId: RiderSkinId) => {
       audioEngine.playClick();
-      setSaveData((prev) => {
-        const next = { ...prev, selectedRider: style };
-        persistSaveData(next);
-        return next;
-      });
       controllerRef.current?.enterGarage(
         viewingBike,
-        style,
+        skinId,
         saveRef.current.customizations[viewingBike]
       );
+    },
+    [viewingBike]
+  );
+
+  const handleSelectRider = useCallback(
+    (skinId: RiderSkinId) => {
+      audioEngine.playClick();
+      const current = saveRef.current;
+      const owned = validateOwnedRiders(current.ownedRiders);
+      if (!owned.includes(skinId)) return;
+      const next: GarageSaveData = { ...current, ownedRiders: owned, selectedRider: skinId };
+      saveRef.current = next;
+      setSaveData(next);
+      persistSaveData(next);
+      controllerRef.current?.enterGarage(
+        viewingBike,
+        skinId,
+        next.customizations[viewingBike]
+      );
+      multiplayerClient.syncBikeSelection(viewingBike, skinId, next.customizations[viewingBike]);
+    },
+    [viewingBike]
+  );
+
+  const handleBuyRider = useCallback(
+    (skinId: RiderSkinId): { ok: boolean; error?: string } => {
+      if (isBuyingRiderRef.current) {
+        return { ok: false, error: 'Purchase already in progress.' };
+      }
+      isBuyingRiderRef.current = true;
+      try {
+        const current = saveRef.current;
+        const result = attemptBuyRiderSkin(
+          {
+            dinars: current.dinars,
+            ownedRiders: validateOwnedRiders(current.ownedRiders),
+            selectedRider: (current.selectedRider as RiderSkinId) ?? 'fx_black',
+          },
+          skinId,
+          false
+        );
+        if (!result.ok) {
+          if (result.reason === 'insufficient_funds') {
+            const entry = RIDER_SKIN_CONFIG[skinId];
+            return {
+              ok: false,
+              error: `Not enough DA. Need ${entry.price} DA, you have ${current.dinars} DA.`,
+            };
+          }
+          if (result.reason === 'already_owned') {
+            return { ok: false, error: 'You already own this rider.' };
+          }
+          return { ok: false, error: 'Could not complete purchase.' };
+        }
+        audioEngine.playPurchase();
+        const next: GarageSaveData = {
+          ...current,
+          dinars: result.dinars,
+          ownedRiders: result.ownedRiders,
+          selectedRider: result.selectedRider,
+        };
+        saveRef.current = next;
+        setSaveData(next);
+        persistSaveData(next);
+        controllerRef.current?.enterGarage(
+          viewingBike,
+          result.selectedRider,
+          next.customizations[viewingBike]
+        );
+        multiplayerClient.syncBikeSelection(
+          viewingBike,
+          result.selectedRider,
+          next.customizations[viewingBike]
+        );
+        return { ok: true };
+      } finally {
+        isBuyingRiderRef.current = false;
+      }
     },
     [viewingBike]
   );
@@ -894,7 +1024,9 @@ export default function App() {
           prisonRemainingSec={prisonRemainingSec}
           onBrowseBike={handleBrowseBike}
           onUnlockOrSelectBike={handleUnlockOrSelectBike}
+          onPreviewRider={handlePreviewRider}
           onSelectRider={handleSelectRider}
+          onBuyRider={handleBuyRider}
           onBuyUpgrade={handleBuyUpgrade}
           onOpenAudio={handleOpenAudio}
           onOpenMultiplayer={handleOpenMultiplayer}
@@ -909,6 +1041,7 @@ export default function App() {
             hud={screen === 'test_ride' ? { ...hud, noticeText: '', calloutText: '' } : hud}
             muted={saveData.muted}
             mpConnStatus={mpConnStatus}
+            hudLayout={hudLayout}
             onPause={() => {
               if (screen === 'test_ride') {
                 handleExitTestRide();
@@ -970,9 +1103,20 @@ export default function App() {
           selectedBike={saveData.selectedBike}
           muted={saveData.muted}
           settings={saveData.audio}
+          lowQuality={lowQuality}
+          onToggleLowQuality={handleToggleLowQuality}
+          onOpenHudEditor={handleOpenHudEditor}
           onToggleMute={handleToggleMute}
           onChangeSettings={handleChangeAudioSettings}
           onClose={handleCloseAudio}
+        />
+      )}
+
+      {hudEditorOpen && (
+        <HudLayoutEditor
+          initialLayout={hudLayout ?? DEFAULT_HUD_LAYOUT}
+          onSave={handleSaveHudLayout}
+          onCancel={handleCancelHudEditor}
         />
       )}
 

@@ -151,7 +151,7 @@ export class MultiplayerClient {
   private results: MultiplayerStanding[] | null = null;
 
   private lastSelectedBike: BikeModelId = 'tmax';
-  private lastSelectedRider: RiderStyleId = 'track_black';
+  private lastSelectedRider: RiderStyleId = 'fx_black';
   private lastSelectedCustomization: BikeCustomization | undefined = undefined;
 
   private clockSync = new ServerClockSync();

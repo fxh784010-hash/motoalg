@@ -19,13 +19,17 @@ import {
   BIKE_MODELS,
   getBikeSpec,
   getUpgradeCost,
-  RIDER_STYLES,
   UPGRADE_SPECS,
 } from '../game/storage';
+import {
+  RIDER_SKIN_CONFIG,
+  RIDER_SKIN_LIST,
+  resolveSkinForRender,
+} from '../game/riderSkins';
 import type {
   BikeModelId,
   GarageSaveData,
-  RiderStyleId,
+  RiderSkinId,
   UpgradeLevels,
 } from '../game/types';
 import type { ConnectionStatus } from '../multiplayer/client';
@@ -38,7 +42,9 @@ interface GarageOverlayProps {
   prisonRemainingSec?: number;
   onBrowseBike: (id: BikeModelId) => void;
   onUnlockOrSelectBike: (id: BikeModelId) => void;
-  onSelectRider: (style: RiderStyleId) => void;
+  onPreviewRider: (skinId: RiderSkinId) => void;
+  onSelectRider: (skinId: RiderSkinId) => void;
+  onBuyRider: (skinId: RiderSkinId) => { ok: boolean; error?: string };
   onBuyUpgrade: (bikeId: BikeModelId, key: keyof UpgradeLevels) => void;
   onOpenAudio: () => void;
   onOpenMultiplayer: () => void;
@@ -61,13 +67,26 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
   prisonRemainingSec = 0,
   onBrowseBike,
   onUnlockOrSelectBike,
+  onPreviewRider,
   onSelectRider,
+  onBuyRider,
   onBuyUpgrade,
   onOpenAudio,
   onOpenMultiplayer,
   onBack,
   onStartRace,
 }) => {
+  const [previewRider, setPreviewRider] = React.useState<RiderSkinId>(() =>
+    resolveSkinForRender(saveData.selectedRider)
+  );
+  const [confirmBuySkin, setConfirmBuySkin] = React.useState<RiderSkinId | null>(null);
+  const [buyError, setBuyError] = React.useState<string | null>(null);
+  const [isConfirmingBuy, setIsConfirmingBuy] = React.useState(false);
+
+  React.useEffect(() => {
+    setPreviewRider(resolveSkinForRender(saveData.selectedRider));
+  }, [saveData.selectedRider]);
+
   const spec = getBikeSpec(viewingBike);
   const upgrades = saveData.upgrades[viewingBike];
   const stats = computeBikeStats(viewingBike, upgrades);
@@ -91,8 +110,37 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
     .map((key) => UPGRADE_SPECS.find((u) => u.key === key))
     .filter((u): u is NonNullable<typeof u> => Boolean(u));
 
-  const currentRiderIdx = RIDER_STYLES.findIndex((r) => r.id === saveData.selectedRider);
-  const activeRider = RIDER_STYLES[Math.max(0, currentRiderIdx)];
+  const activeRider = RIDER_SKIN_CONFIG[resolveSkinForRender(saveData.selectedRider)];
+  const ownedRiders = saveData.ownedRiders ?? ['fx_black'];
+  const confirmSkinEntry = confirmBuySkin ? RIDER_SKIN_CONFIG[confirmBuySkin] : null;
+
+  const handleCardPreview = (skinId: RiderSkinId) => {
+    setPreviewRider(skinId);
+    setBuyError(null);
+    onPreviewRider(skinId);
+  };
+
+  const handleOpenBuyConfirm = (skinId: RiderSkinId) => {
+    handleCardPreview(skinId);
+    setBuyError(null);
+    setConfirmBuySkin(skinId);
+  };
+
+  const handleConfirmPurchase = () => {
+    if (!confirmBuySkin || isConfirmingBuy) return;
+    setIsConfirmingBuy(true);
+    try {
+      const res = onBuyRider(confirmBuySkin);
+      if (res.ok) {
+        setBuyError(null);
+        setConfirmBuySkin(null);
+      } else {
+        setBuyError(res.error ?? 'Purchase could not be completed.');
+      }
+    } finally {
+      setIsConfirmingBuy(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between p-2 sm:p-2.5 lg:p-5">
@@ -180,37 +228,90 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
           </div>
         </div>
 
-        {/* Right Rider Outfit Selector (Accessible on mobile & desktop!) */}
-        <div className="pointer-events-auto flex flex-col gap-1 lg:gap-1.5 w-36 sm:w-40 lg:w-52 bg-[#0B1018]/88 border border-slate-700/80 rounded-xl p-2 lg:p-3 shadow-2xl">
+        {/* Right Rider Selector & Shop (all 5 FX characters with live bike preview) */}
+        <section
+          aria-label="Rider"
+          className="pointer-events-auto flex flex-col gap-1 lg:gap-1.5 w-44 sm:w-48 lg:w-64 max-h-[60vh] overflow-y-auto bg-[#0B1018]/90 border border-slate-700/80 rounded-xl p-2 lg:p-3 shadow-2xl"
+        >
           <div className="flex items-center justify-between text-[9px] lg:text-xs uppercase tracking-wider text-slate-400 font-bold">
-            <span>Rider Gear</span>
-            <span className="text-sky-300 truncate max-w-[72px]">{activeRider.label.split(' ')[0]}</span>
+            <span>Rider</span>
+            <span className="text-sky-300 truncate max-w-[96px]">{activeRider.shortName}</span>
           </div>
+
           <div className="flex flex-col gap-1 lg:gap-1.5">
-            {RIDER_STYLES.map((style) => {
-              const active = saveData.selectedRider === style.id;
+            {RIDER_SKIN_LIST.map((skin) => {
+              const isOwned = ownedRiders.includes(skin.id);
+              const isSelected = resolveSkinForRender(saveData.selectedRider) === skin.id;
+              const isPreviewing = previewRider === skin.id;
+
               return (
-                <button
-                  key={style.id}
-                  type="button"
-                  onClick={() => onSelectRider(style.id)}
-                  className={`w-full px-1.5 lg:px-2.5 py-1 lg:py-1.5 rounded-lg border text-left text-[10px] lg:text-xs font-semibold flex items-center gap-1.5 lg:gap-2 transition cursor-pointer ${
-                    active
-                      ? 'bg-[#162336] border-sky-400 text-white'
-                      : 'bg-[#111824] border-slate-700 text-slate-300 hover:border-slate-500'
+                <div
+                  key={skin.id}
+                  data-rider-card={skin.id}
+                  className={`w-full px-1.5 lg:px-2 py-1 lg:py-1.5 rounded-lg border flex items-center gap-1.5 lg:gap-2 transition ${
+                    isSelected
+                      ? 'bg-[#162336] border-emerald-400/90 text-white'
+                      : isPreviewing
+                        ? 'bg-[#142032] border-sky-400/80 text-white'
+                        : 'bg-[#111824] border-slate-700 text-slate-200 hover:border-slate-500'
                   }`}
                 >
-                  <img
-                    src={style.helmetImg}
-                    alt={style.label}
-                    className="w-4 h-4 lg:w-6 lg:h-6 object-contain shrink-0"
-                  />
-                  <span className="truncate">{style.label}</span>
-                </button>
+                  <button
+                    type="button"
+                    aria-label={`Preview ${skin.name}`}
+                    onClick={() => handleCardPreview(skin.id)}
+                    className="flex items-center gap-1.5 lg:gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                  >
+                    <img
+                      src={skin.previewImg}
+                      alt={skin.name}
+                      className="w-7 h-7 lg:w-9 lg:h-9 rounded-md bg-slate-900/80 border border-slate-700/70 object-contain shrink-0"
+                    />
+                    <div className="min-w-0 flex-1 leading-tight">
+                      <div className="text-[10px] lg:text-xs font-bold truncate">{skin.name}</div>
+                      <div className="text-[9px] lg:text-[10px] font-semibold mt-0.5">
+                        {isOwned ? (
+                          <span className="text-emerald-300">Owned</span>
+                        ) : (
+                          <span className="font-mono-num text-amber-300">{skin.price} DA</span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+
+                  {isOwned ? (
+                    <button
+                      type="button"
+                      disabled={isSelected}
+                      aria-label={isSelected ? `${skin.name} Selected` : `Select ${skin.name}`}
+                      onClick={() => {
+                        setBuyError(null);
+                        setPreviewRider(skin.id);
+                        onSelectRider(skin.id);
+                      }}
+                      className={`px-2 py-1 rounded text-[9px] lg:text-[10px] font-bold whitespace-nowrap shrink-0 transition ${
+                        isSelected
+                          ? 'bg-emerald-600/85 text-white cursor-default'
+                          : 'bg-sky-600 hover:bg-sky-500 text-white cursor-pointer'
+                      }`}
+                    >
+                      {isSelected ? 'Selected' : 'Select'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={`Buy ${skin.name} for ${skin.price} DA`}
+                      onClick={() => handleOpenBuyConfirm(skin.id)}
+                      className="px-2 py-1 rounded text-[9px] lg:text-[10px] font-bold whitespace-nowrap shrink-0 bg-amber-500 hover:bg-amber-400 text-slate-950 transition cursor-pointer"
+                    >
+                      Buy
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>
-        </div>
+        </section>
       </div>
 
       {/* Bottom Bar: 5 Turquoise Upgrade Tiles + Bike Name/Select + Right Bike Arrows & RACE CTA */}
@@ -356,6 +457,67 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Purchase confirmation dialog for FX rider characters */}
+      {confirmSkinEntry && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Confirm purchase of ${confirmSkinEntry.name}`}
+          className="fixed inset-0 z-50 pointer-events-auto bg-black/70 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-xs bg-[#0E1521] border border-amber-400/60 rounded-2xl p-4 shadow-2xl space-y-3">
+            <div className="flex items-center gap-3">
+              <img
+                src={confirmSkinEntry.previewImg}
+                alt={confirmSkinEntry.name}
+                className="w-16 h-16 rounded-xl bg-slate-900 border border-slate-700 object-contain shrink-0"
+              />
+              <div className="min-w-0">
+                <h2 className="font-display font-bold text-lg text-white leading-tight">
+                  Buy {confirmSkinEntry.name}?
+                </h2>
+                <p className="font-mono-num text-sm font-extrabold text-amber-300 mt-0.5">
+                  {confirmSkinEntry.price} DA
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Balance: <span className="font-mono-num text-slate-200">{saveData.dinars} DA</span>
+                </p>
+              </div>
+            </div>
+
+            {buyError && (
+              <p
+                role="alert"
+                className="text-xs font-semibold text-rose-300 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2.5 py-2"
+              >
+                {buyError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmBuySkin(null);
+                  setBuyError(null);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isConfirmingBuy}
+                onClick={handleConfirmPurchase}
+                className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-xs font-extrabold text-slate-950 cursor-pointer"
+              >
+                Confirm {confirmSkinEntry.price} DA
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

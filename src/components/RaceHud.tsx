@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { POLICE_VIGNETTE_RANGE_M } from '../game/policeChase';
 import { radioEngine } from '../game/radio';
+import type { HudControlId, HudLayoutConfig } from '../game/hudLayout';
 import type { HudSnapshot, InputState } from '../game/types';
 import type { ConnectionStatus } from '../multiplayer/client';
 import { RadioPanel } from './RadioPanel';
@@ -20,6 +21,7 @@ interface RaceHudProps {
   hud: HudSnapshot;
   muted: boolean;
   mpConnStatus: ConnectionStatus;
+  hudLayout?: HudLayoutConfig;
   onPause: () => void;
   onOpenAudio: () => void;
   onToggleMute: () => void;
@@ -41,6 +43,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
   hud,
   muted,
   mpConnStatus,
+  hudLayout,
   onPause,
   onOpenAudio,
   onToggleMute,
@@ -185,6 +188,19 @@ export const RaceHud: React.FC<RaceHudProps> = ({
     (isChase && (policeDistM <= POLICE_VIGNETTE_RANGE_M || hud.arrestPhase === 'arresting')) ||
     isSirenIncoming;
   const isArresting = isChase && hud.arrestPhase === 'arresting';
+  const useCustomLayout = Boolean(hudLayout?.customized);
+  const customStyle = (id: HudControlId, extraTransform = ''): React.CSSProperties | undefined => {
+    if (!useCustomLayout || !hudLayout) return undefined;
+    const c = hudLayout.controls[id];
+    return {
+      position: 'fixed',
+      left: `${c.xPct}%`,
+      top: `${c.yPct}%`,
+      opacity: c.opacity,
+      transform: `translate(-50%, -50%) scale(${c.scale})${extraTransform ? ` ${extraTransform}` : ''}`,
+      zIndex: 25,
+    };
+  };
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-3 sm:p-5">
@@ -259,6 +275,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
               aria-label="Toggle radio"
               aria-expanded={radioOpen}
               tabIndex={-1}
+              style={customStyle('radio')}
               className={`h-9 px-3 rounded-lg border flex items-center gap-1.5 text-xs font-semibold tracking-wide transition cursor-pointer ${
                 radioOpen || radioPlaying
                   ? 'bg-emerald-950/90 border-emerald-400/75 text-emerald-300'
@@ -322,6 +339,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
               }}
               aria-label="Pause race"
               tabIndex={-1}
+              style={customStyle('pause')}
               className="w-9 h-9 rounded-lg bg-[#0A1019]/88 hover:bg-[#131E2E] border border-slate-700/80 flex items-center justify-center text-white cursor-pointer"
             >
               <Pause className="w-4 h-4" />
@@ -378,7 +396,9 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         {/* Upper-Right Live Corner Server Dot + Realistic Circular Speedometer */}
         <div className="shrink-0 flex items-start gap-2">
           <ServerStatusDot status={mpConnStatus} compact />
-          <SpeedometerDial speedKmh={hud.speedKmh} maxDialKmh={hud.maxDialKmh} />
+          <div style={customStyle('speedometer')}>
+            <SpeedometerDial speedKmh={hud.speedKmh} maxDialKmh={hud.maxDialKmh} />
+          </div>
         </div>
       </div>
 
@@ -398,6 +418,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
             onPointerMove={handleSteerMove}
             onPointerUp={handleSteerRelease}
             onPointerCancel={handleSteerRelease}
+            style={customStyle('steer')}
             className="touch-control relative w-[116px] h-[116px] sm:w-[134px] sm:h-[134px] rounded-full bg-[#0B111A]/92 border-2 border-slate-600/80 shadow-[0_10px_28px_rgba(0,0,0,0.65)] flex items-center justify-center cursor-grab active:cursor-grabbing"
           >
             <svg viewBox="0 0 120 120" className="w-full h-full pointer-events-none">
@@ -479,7 +500,16 @@ export const RaceHud: React.FC<RaceHudProps> = ({
             onPointerCancel={handleBrakeRelease}
             className="touch-control relative w-[86px] h-[82px] sm:w-[98px] sm:h-[92px] rounded-xl bg-gradient-to-b from-[#3A1118] to-[#1A080C] border-2 border-rose-500/80 shadow-[0_8px_22px_rgba(0,0,0,0.6)] flex flex-col items-center justify-between py-2 px-2 transition-transform cursor-pointer"
             style={{
-              transform: brakeVal > 0 ? `translateY(2px) scale(${0.99 - brakeVal * 0.03})` : 'translateY(0) scale(1)',
+              ...customStyle(
+                'brake',
+                brakeVal > 0 ? `translateY(2px) scale(${0.99 - brakeVal * 0.03})` : 'translateY(0)'
+              ),
+              ...(useCustomLayout
+                ? {}
+                : {
+                    transform:
+                      brakeVal > 0 ? `translateY(2px) scale(${0.99 - brakeVal * 0.03})` : 'translateY(0) scale(1)',
+                  }),
               boxShadow:
                 brakeVal > 0
                   ? '0 0 22px rgba(244, 63, 94, 0.55), inset 0 2px 8px rgba(0,0,0,0.6)'
@@ -519,7 +549,15 @@ export const RaceHud: React.FC<RaceHudProps> = ({
                 : 'bg-gradient-to-b from-[#161F2D] to-[#0B1018] border-amber-400/75 shadow-[0_8px_22px_rgba(0,0,0,0.6)]'
             }`}
             style={{
-              transform: wheelieActive ? 'translateY(2px) scale(0.96)' : 'translateY(0) scale(1)',
+              ...customStyle(
+                'wheelie',
+                wheelieActive ? 'translateY(2px) scale(0.96)' : 'translateY(0)'
+              ),
+              ...(useCustomLayout
+                ? {}
+                : {
+                    transform: wheelieActive ? 'translateY(2px) scale(0.96)' : 'translateY(0) scale(1)',
+                  }),
             }}
           >
             <svg viewBox="0 0 84 56" className="w-16 h-11 pointer-events-none">
@@ -563,10 +601,20 @@ export const RaceHud: React.FC<RaceHudProps> = ({
             onPointerCancel={handleThrottleRelease}
             className="touch-control relative w-[90px] h-[120px] sm:w-[104px] sm:h-[136px] rounded-2xl bg-gradient-to-b from-[#1D2634] to-[#0B1018] border-2 border-emerald-400/85 shadow-[0_12px_28px_rgba(0,0,0,0.68)] flex flex-col items-center justify-between py-2.5 px-2 transition-transform cursor-pointer"
             style={{
-              transform:
+              ...customStyle(
+                'gas',
                 throttleVal > 0
                   ? `perspective(260px) rotateX(${Math.round(throttleVal * 16)}deg) scale(0.97)`
-                  : 'perspective(260px) rotateX(0deg) scale(1)',
+                  : 'perspective(260px) rotateX(0deg)'
+              ),
+              ...(useCustomLayout
+                ? {}
+                : {
+                    transform:
+                      throttleVal > 0
+                        ? `perspective(260px) rotateX(${Math.round(throttleVal * 16)}deg) scale(0.97)`
+                        : 'perspective(260px) rotateX(0deg) scale(1)',
+                  }),
               boxShadow:
                 throttleVal > 0
                   ? '0 0 26px rgba(16, 185, 129, 0.52), inset 0 3px 10px rgba(0,0,0,0.6)'

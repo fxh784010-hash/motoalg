@@ -175,7 +175,7 @@ export class RemoteSyncInterpolator {
         playerId: state.id,
         nickname: state.id.slice(0, 8),
         bikeId: 'driver_rr',
-        riderStyle: 'track_blue',
+        riderStyle: 'fx_black',
         samples: [],
         wheelSpinRad: 0,
         rearWheelSpinRad: 0,

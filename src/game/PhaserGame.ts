@@ -62,9 +62,21 @@ import {
   type RiderIKResult,
 } from './riderIk';
 import {
+  ensureRiderSkinLoaded,
+  getRiderGloveOriginRatio,
   getRiderPartKeys,
+  getRiderShoeOriginRatio,
+  isRiderAtlasReady,
+  RIDER_PART_PAD_PX,
   registerAllRiderPartTextures,
+  registerWhiteHelmetTexture,
 } from './riderParts';
+import {
+  DEFAULT_RIDER_SKIN,
+  getLegacyFallbackStyle,
+  isRiderSkinId,
+  resolveSkinForRender,
+} from './riderSkins';
 import {
   CALIPER_ROTOR_RADIUS_PX,
   getCircularWheelBlurCanvas,
@@ -342,7 +354,7 @@ interface RiderRigGeometry {
   hipY: number;
 }
 
-const RIDER_RIG_SPECS: Record<RiderStyleId, RiderRigGeometry> = {
+const RIDER_RIG_SPECS: Record<'track_blue' | 'track_black' | 'vest_blue', RiderRigGeometry> = {
   track_blue: {
     mountedKey: 'rider_track_blue',
     standingKey: 'standing_track_blue',
@@ -371,6 +383,7 @@ const RIDER_RIG_SPECS: Record<RiderStyleId, RiderRigGeometry> = {
 
 interface RiderIKSprites {
   visible: boolean;
+  isAtlasSkin: boolean;
   farThigh: Phaser.GameObjects.Image;
   farShin: Phaser.GameObjects.Image;
   farShoe: Phaser.GameObjects.Image;
@@ -380,8 +393,10 @@ interface RiderIKSprites {
   nearThigh: Phaser.GameObjects.Image;
   nearShin: Phaser.GameObjects.Image;
   nearShoe: Phaser.GameObjects.Image;
+  pelvis: Phaser.GameObjects.Image;
   torso: Phaser.GameObjects.Image;
   head: Phaser.GameObjects.Image;
+  helmet: Phaser.GameObjects.Image;
   nearUpperArm: Phaser.GameObjects.Image;
   nearForearm: Phaser.GameObjects.Image;
   nearGlove: Phaser.GameObjects.Image;
@@ -524,6 +539,12 @@ class PreloadScene extends Phaser.Scene {
     this.load.image('standing_track_black', '/assets/sprites/standing_track_black.png');
     this.load.image('standing_vest_blue', '/assets/sprites/standing_vest_blue.png');
 
+    // Race helmets drawn over head_plain for FX atlas characters during races
+    this.load.image('helmet_black_red', '/assets/sprites/helmet_black_red.png');
+    this.load.image('helmet_red_white', '/assets/sprites/helmet_red_white.png');
+    this.load.image('helmet_blue_white', '/assets/sprites/helmet_blue_white.png');
+    this.load.image('helmet_green_black', '/assets/sprites/helmet_green_black.png');
+
     // Extracted Algerian police Sprinter van & rotating wheel sprites
     this.load.image('police_van_body', '/assets/sprites/police_van_body.png');
     this.load.image('police_van_wheel', '/assets/sprites/police_van_wheel.png');
@@ -553,8 +574,9 @@ class PreloadScene extends Phaser.Scene {
         this.textures.addCanvas(calKey, getFixedCaliperCanvas(id));
       }
     }
-    // Register jointed IK rider part textures (reusing original helmet art!)
+    // Register legacy fallback rider part textures + white matching helmet texture
     registerAllRiderPartTextures(this);
+    registerWhiteHelmetTexture(this);
     // Warm paint masks in the background so showroom/race customization renders smoothly
     void preloadAllBikeAssets();
     this.callbacks.onLoadProgress(1);
@@ -566,7 +588,7 @@ class HighwayScene extends Phaser.Scene {
   private callbacks: GameControllerCallbacks;
   private mode: 'showcase' | 'garage' | 'playing' | 'paused' | 'ended' = 'showcase';
   private bikeId: BikeModelId = 'tmax';
-  private riderStyle: RiderStyleId = 'track_black';
+  private riderStyle: RiderStyleId = DEFAULT_RIDER_SKIN;
   private playerCustomization: BikeCustomization = getDefaultCustomization('tmax');
   private upgrades: UpgradeLevels = { engine: 1, cvt: 1, tires: 1, brakes: 1, oil: 1 };
   private showcaseHeadlightOn = true;
@@ -671,7 +693,7 @@ class HighwayScene extends Phaser.Scene {
   private crashSparkAccum = 0;
   private scrapeSparkAccum = 0;
   private playerTrickState: WheelieTrickState = createWheelieTrickState();
-  private prevTrickExtraPitchDeg = 0;
+  private lowQuality = false;
 
   // Fixed-timestep 1/120 s accumulator + render interpolation & performance telemetry
   private physicsAccum = 0;
@@ -1020,7 +1042,7 @@ class HighwayScene extends Phaser.Scene {
       .setDepth(41)
       .setVisible(false);
 
-    const standingSpec = RIDER_RIG_SPECS[this.riderStyle];
+    const standingSpec = RIDER_RIG_SPECS[getLegacyFallbackStyle(this.riderStyle)];
     this.garageRider = this.add
       .image(850, 462, standingSpec.standingKey)
       .setOrigin(0.5, 1)
@@ -1097,7 +1119,8 @@ class HighwayScene extends Phaser.Scene {
 
   private emitCrashSparks(x: number, y: number, lanePos: number, count = 20): void {
     if (this.sparkPool.length === 0) return;
-    for (let i = 0; i < count; i++) {
+    const actualCount = this.lowQuality ? Math.max(1, Math.round(count * 0.4)) : count;
+    for (let i = 0; i < actualCount; i++) {
       const sp = this.sparkPool[this.sparkCursor % this.sparkPool.length];
       this.sparkCursor++;
       const angle = Math.random() * Math.PI * 2;
@@ -1124,6 +1147,7 @@ class HighwayScene extends Phaser.Scene {
     intensity: number,
     speedMps: number
   ): void {
+    if (this.lowQuality && intensity < 0.32) return;
     if (this.smokePool.length > 0) {
       const p = this.smokePool[this.smokeCursor % this.smokePool.length];
       this.smokeCursor++;
@@ -1562,24 +1586,27 @@ class HighwayScene extends Phaser.Scene {
     const chassis = this.add.image(0, 0, 'chassis_driver_rr').setOrigin(0, 0).setScale(RACE_CHASSIS_SCALE);
     const taillightGlow = this.add.image(0, 0, 'taillight_glow').setOrigin(0.5, 0.5).setAlpha(0);
 
-    // Jointed 14-segment 2-bone IK rider (far limbs behind chassis, near limbs + torso + head in front)
-    const pKeys = getRiderPartKeys(riderStyle);
+    // Jointed 2-bone IK rider (far limbs behind chassis, pelvis + torso + head + helmet + near limbs in front)
+    const fallbackKeys = getRiderPartKeys(getLegacyFallbackStyle(riderStyle));
     const riderIk: RiderIKSprites = {
       visible: true,
-      farThigh: this.add.image(0, 0, pKeys.farThigh),
-      farShin: this.add.image(0, 0, pKeys.farShin),
-      farShoe: this.add.image(0, 0, pKeys.farShoe),
-      farUpperArm: this.add.image(0, 0, pKeys.farUpperArm),
-      farForearm: this.add.image(0, 0, pKeys.farForearm),
-      farGlove: this.add.image(0, 0, pKeys.farGlove).setOrigin(0.5, 0.5),
-      nearThigh: this.add.image(0, 0, pKeys.thigh),
-      nearShin: this.add.image(0, 0, pKeys.shin),
-      nearShoe: this.add.image(0, 0, pKeys.shoe),
-      torso: this.add.image(0, 0, pKeys.torso),
-      head: this.add.image(0, 0, pKeys.head),
-      nearUpperArm: this.add.image(0, 0, pKeys.upperArm),
-      nearForearm: this.add.image(0, 0, pKeys.forearm),
-      nearGlove: this.add.image(0, 0, pKeys.glove).setOrigin(0.5, 0.5),
+      isAtlasSkin: false,
+      farThigh: this.add.image(0, 0, fallbackKeys.farThigh),
+      farShin: this.add.image(0, 0, fallbackKeys.farShin),
+      farShoe: this.add.image(0, 0, fallbackKeys.farShoe),
+      farUpperArm: this.add.image(0, 0, fallbackKeys.farUpperArm),
+      farForearm: this.add.image(0, 0, fallbackKeys.farForearm),
+      farGlove: this.add.image(0, 0, fallbackKeys.farGlove).setOrigin(0.5, 0.5),
+      nearThigh: this.add.image(0, 0, fallbackKeys.thigh),
+      nearShin: this.add.image(0, 0, fallbackKeys.shin),
+      nearShoe: this.add.image(0, 0, fallbackKeys.shoe),
+      pelvis: this.add.image(0, 0, fallbackKeys.pelvis).setVisible(false),
+      torso: this.add.image(0, 0, fallbackKeys.torso),
+      head: this.add.image(0, 0, fallbackKeys.head),
+      helmet: this.add.image(0, 0, fallbackKeys.helmetKey).setFlipX(true).setVisible(false),
+      nearUpperArm: this.add.image(0, 0, fallbackKeys.upperArm),
+      nearForearm: this.add.image(0, 0, fallbackKeys.forearm),
+      nearGlove: this.add.image(0, 0, fallbackKeys.glove).setOrigin(0.5, 0.5),
     };
     const anchorDebugGfx = this.add.graphics();
 
@@ -1601,12 +1628,14 @@ class HighwayScene extends Phaser.Scene {
       // Sprung chassis (forks, swingarm, exhaust, chain, fenders in front of wheels!)
       chassis,
       taillightGlow,
-      // Near rider limbs + torso + helmet in front of bike body
+      // Near rider limbs + pelvis (shorts) + torso (hoodie) + head (+ helmet in race)
       riderIk.nearThigh,
       riderIk.nearShin,
       riderIk.nearShoe,
+      riderIk.pelvis,
       riderIk.torso,
       riderIk.head,
+      riderIk.helmet,
       riderIk.nearUpperArm,
       riderIk.nearForearm,
       riderIk.nearGlove,
@@ -1741,18 +1770,27 @@ class HighwayScene extends Phaser.Scene {
   }
 
   private applyRiderPartTextures(ik: RiderIKSprites, riderStyle: RiderStyleId): void {
-    const k = getRiderPartKeys(riderStyle);
+    const resolvedSkin = resolveSkinForRender(riderStyle);
+    const useAtlas = isRiderAtlasReady(resolvedSkin);
+    const k = useAtlas
+      ? getRiderPartKeys(resolvedSkin)
+      : getRiderPartKeys(getLegacyFallbackStyle(riderStyle));
+
+    ik.isAtlasSkin = useAtlas;
     ik.farThigh.setTexture(k.farThigh);
     ik.farShin.setTexture(k.farShin);
-    ik.farShoe.setTexture(k.farShoe);
+    ik.farShoe.setTexture(k.farFootPeg);
     ik.farUpperArm.setTexture(k.farUpperArm);
     ik.farForearm.setTexture(k.farForearm);
     ik.farGlove.setTexture(k.farGlove);
     ik.nearThigh.setTexture(k.thigh);
     ik.nearShin.setTexture(k.shin);
-    ik.nearShoe.setTexture(k.shoe);
+    ik.nearShoe.setTexture(k.footPeg);
+    ik.pelvis.setTexture(k.pelvis).setVisible(useAtlas && ik.visible);
     ik.torso.setTexture(k.torso);
-    ik.head.setTexture(k.head);
+    ik.head.setTexture(useAtlas && this.mode === 'garage' ? k.headHoodie : k.head);
+    const helmetKey = this.textures.exists(k.helmetKey) ? k.helmetKey : 'helmet_black_red';
+    ik.helmet.setTexture(helmetKey).setFlipX(true).setVisible(useAtlas && this.mode !== 'garage' && ik.visible);
     ik.nearUpperArm.setTexture(k.upperArm);
     ik.nearForearm.setTexture(k.forearm);
     ik.nearGlove.setTexture(k.glove);
@@ -1768,8 +1806,10 @@ class HighwayScene extends Phaser.Scene {
     fn(ik.nearThigh);
     fn(ik.nearShin);
     fn(ik.nearShoe);
+    fn(ik.pelvis);
     fn(ik.torso);
     fn(ik.head);
+    fn(ik.helmet);
     fn(ik.nearUpperArm);
     fn(ik.nearForearm);
     fn(ik.nearGlove);
@@ -1779,7 +1819,7 @@ class HighwayScene extends Phaser.Scene {
     img: Phaser.GameObjects.Image,
     seg: BoneSegment,
     boneScale: number,
-    pad = 10
+    pad = RIDER_PART_PAD_PX
   ): void {
     const w = Math.max(1, img.width);
     img
@@ -1796,49 +1836,108 @@ class HighwayScene extends Phaser.Scene {
   ): void {
     const r = rig.riderIk;
     const k = ik.boneScale;
+    const effectiveStyle: RiderStyleId = r.isAtlasSkin
+      ? resolveSkinForRender(rig.riderStyle)
+      : getLegacyFallbackStyle(rig.riderStyle);
+    const pKeys = getRiderPartKeys(effectiveStyle);
+    const shoeOrig = getRiderShoeOriginRatio(effectiveStyle);
+    const gloveOrig = getRiderGloveOriginRatio(effectiveStyle);
+    const isGarageMode = this.mode === 'garage';
+
+    // Swap hand_grip vs hand_fist and foot_peg vs shin_shoe dynamically (zero allocations!)
+    const wantNearGlove = ik.nearHandLockedToGrip ? pKeys.glove : pKeys.handFist;
+    const wantFarGlove = ik.farHandLockedToGrip ? pKeys.farGlove : pKeys.farHandFist;
+    const wantNearFoot = ik.nearFootLockedToPeg ? pKeys.footPeg : pKeys.shoe;
+    const wantFarFoot = ik.farFootLockedToPeg ? pKeys.farFootPeg : pKeys.farShoe;
+    const wantHead = r.isAtlasSkin && isGarageMode ? pKeys.headHoodie : pKeys.head;
+
+    if (r.nearGlove.texture.key !== wantNearGlove) r.nearGlove.setTexture(wantNearGlove);
+    if (r.farGlove.texture.key !== wantFarGlove) r.farGlove.setTexture(wantFarGlove);
+    if (r.nearShoe.texture.key !== wantNearFoot) r.nearShoe.setTexture(wantNearFoot);
+    if (r.farShoe.texture.key !== wantFarFoot) r.farShoe.setTexture(wantFarFoot);
+    if (r.head.texture.key !== wantHead) r.head.setTexture(wantHead);
 
     this.placeLimbSegment(r.farUpperArm, ik.farUpperArm, k);
     this.placeLimbSegment(r.farForearm, ik.farForearm, k);
     r.farGlove
-      .setOrigin(0.5, 0.5)
+      .setOrigin(
+        ik.farHandLockedToGrip ? gloveOrig.x : 0.36,
+        ik.farHandLockedToGrip ? gloveOrig.y : 0.50
+      )
       .setPosition(ik.farGlovePos.x, ik.farGlovePos.y)
-      .setScale(k * 0.92)
+      .setScale(r.isAtlasSkin ? k * (ik.farHandLockedToGrip ? 0.52 : 0.58) : k * 0.90)
       .setAngle(ik.farGloveAngleDeg);
 
     this.placeLimbSegment(r.farThigh, ik.farThigh, k);
     this.placeLimbSegment(r.farShin, ik.farShin, k);
     r.farShoe
-      .setOrigin(15 / Math.max(1, r.farShoe.width), 7 / Math.max(1, r.farShoe.height))
+      .setOrigin(
+        ik.farFootLockedToPeg ? (r.isAtlasSkin ? 0.50 : shoeOrig.x) : (r.isAtlasSkin ? 0.34 : shoeOrig.x),
+        ik.farFootLockedToPeg ? (r.isAtlasSkin ? 0.35 : shoeOrig.y) : (r.isAtlasSkin ? 0.42 : shoeOrig.y)
+      )
       .setPosition(ik.farShoePos.x, ik.farShoePos.y)
-      .setScale(k * 0.96)
+      .setScale(r.isAtlasSkin ? k * 0.62 : k * 0.94)
       .setAngle(ik.farShoeAngleDeg);
 
     this.placeLimbSegment(r.nearThigh, ik.nearThigh, k);
     this.placeLimbSegment(r.nearShin, ik.nearShin, k);
     r.nearShoe
-      .setOrigin(15 / Math.max(1, r.nearShoe.width), 7 / Math.max(1, r.nearShoe.height))
+      .setOrigin(
+        ik.nearFootLockedToPeg ? (r.isAtlasSkin ? 0.50 : shoeOrig.x) : (r.isAtlasSkin ? 0.34 : shoeOrig.x),
+        ik.nearFootLockedToPeg ? (r.isAtlasSkin ? 0.35 : shoeOrig.y) : (r.isAtlasSkin ? 0.42 : shoeOrig.y)
+      )
       .setPosition(ik.nearShoePos.x, ik.nearShoePos.y)
-      .setScale(k)
+      .setScale(r.isAtlasSkin ? k * 0.66 : k)
       .setAngle(ik.nearShoeAngleDeg);
 
+    // Pelvis (shorts) locked right over hip joint behind hoodie bottom hem
+    if (r.isAtlasSkin) {
+      r.pelvis
+        .setVisible(r.visible)
+        .setOrigin(0.46, 0.50)
+        .setPosition(ik.hip.x + 10 * k, ik.hip.y + 4 * k)
+        .setScale(k * 0.58)
+        .setAngle((ik.torsoAngleDeg + 72) * 0.25 + 6);
+    } else {
+      r.pelvis.setVisible(false);
+    }
+
     r.torso
-      .setOrigin(14 / Math.max(1, r.torso.width), 0.5)
+      .setOrigin(RIDER_PART_PAD_PX / Math.max(1, r.torso.width), 0.5)
       .setPosition(ik.hip.x, ik.hip.y)
       .setScale(ik.torsoScale)
       .setAngle(ik.torsoAngleDeg);
 
     r.head
-      .setOrigin(0.47, 0.84)
+      .setOrigin(r.isAtlasSkin ? 0.52 : 0.46, r.isAtlasSkin ? 0.84 : 0.86)
       .setPosition(ik.headPos.x, ik.headPos.y)
-      .setScale(k * 1.16)
+      .setScale(r.isAtlasSkin ? k * 0.60 : k * 1.14)
       .setAngle(ik.headAngleDeg);
+
+    // In race modes, draw the matching racing helmet neatly over head_plain; bare head_hoodie in Garage
+    if (r.isAtlasSkin && !isGarageMode && r.visible) {
+      const helmetKey = this.textures.exists(pKeys.helmetKey) ? pKeys.helmetKey : 'helmet_black_red';
+      if (r.helmet.texture.key !== helmetKey) r.helmet.setTexture(helmetKey);
+      r.helmet
+        .setVisible(true)
+        .setFlipX(true)
+        .setOrigin(0.50, 0.80)
+        .setPosition(ik.headPos.x + 3 * k, ik.headPos.y - 3 * k)
+        .setScale(k * 0.72)
+        .setAngle(ik.headAngleDeg);
+    } else {
+      r.helmet.setVisible(false);
+    }
 
     this.placeLimbSegment(r.nearUpperArm, ik.nearUpperArm, k);
     this.placeLimbSegment(r.nearForearm, ik.nearForearm, k);
     r.nearGlove
-      .setOrigin(0.5, 0.5)
+      .setOrigin(
+        ik.nearHandLockedToGrip ? gloveOrig.x : 0.36,
+        ik.nearHandLockedToGrip ? gloveOrig.y : 0.50
+      )
       .setPosition(ik.nearGlovePos.x, ik.nearGlovePos.y)
-      .setScale(k * 0.96)
+      .setScale(r.isAtlasSkin ? k * (ik.nearHandLockedToGrip ? 0.56 : 0.62) : k * 0.96)
       .setAngle(ik.nearGloveAngleDeg);
 
     this.forEachRiderPart(r, (img) => img.setTint(tintColor));
@@ -1855,7 +1954,7 @@ class HighwayScene extends Phaser.Scene {
 
     const spec = BIKE_RIG_SPECS[bikeId];
     const pivot = BIKE_ANCHORS[bikeId].rearWheelContact;
-    const riderSpec = RIDER_RIG_SPECS[riderStyle];
+    const riderSpec = RIDER_RIG_SPECS[getLegacyFallbackStyle(riderStyle)];
     const s = this.getChassisScale(bikeId);
     const wheelKey = `wheel_2d_${bikeId}`;
     const blurKey = `wheel_2d_blur_${bikeId}`;
@@ -1873,6 +1972,29 @@ class HighwayScene extends Phaser.Scene {
       .setTexture(riderSpec.mountedKey)
       .setOrigin(0.5, 0.5)
       .setScale(s * spec.riderScaleMult * 0.92);
+
+    // Lazy-load FX character atlas on demand (only selected skin + opponents in current race)
+    const targetSkin = resolveSkinForRender(riderStyle);
+    if (isRiderSkinId(targetSkin) && !isRiderAtlasReady(targetSkin)) {
+      void ensureRiderSkinLoaded(this, targetSkin).then((loaded) => {
+        if (!loaded || !rig.container.active || resolveSkinForRender(rig.riderStyle) !== targetSkin) {
+          return;
+        }
+        this.applyRiderPartTextures(rig.riderIk, rig.riderStyle);
+        const refreshedIk = computeRiderIKPose({
+          bikeId: rig.bikeId,
+          riderStyle: rig.riderStyle,
+          wheelieAngleDeg: 0,
+          leanPitchDeg: 0,
+          springLeanDeg: 0,
+          speedKmh: 0,
+          steerDeg: 0,
+          sprungOffsetPx: 0,
+          chassisScale: this.getChassisScale(rig.bikeId),
+        });
+        this.applyRiderIKPoseToRig(rig, refreshedIk, 0xffffff);
+      });
+    }
 
     // Every child inside rig.container uses pivot = rearWheelContact as (0, 0)
     const rwx = (spec.rearX - pivot.x) * s;
@@ -2146,17 +2268,19 @@ class HighwayScene extends Phaser.Scene {
       this.clearTouchInputs();
     };
 
+    const onVisibility = () => {
+      if (document.hidden) clearKeys();
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', clearKeys);
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) clearKeys();
-    });
+    document.addEventListener('visibilitychange', onVisibility);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearKeys);
+      document.removeEventListener('visibilitychange', onVisibility);
     });
   }
 
@@ -2394,7 +2518,7 @@ class HighwayScene extends Phaser.Scene {
     this.garageBackdrop.setVisible(true);
     this.garageStudioLabel.setVisible(true);
 
-    const standingSpec = RIDER_RIG_SPECS[riderStyle];
+    const standingSpec = RIDER_RIG_SPECS[getLegacyFallbackStyle(riderStyle)];
     this.garageRider.setTexture(standingSpec.standingKey).setVisible(true);
 
     this.updateRigAppearance(this.playerRig, bikeId, riderStyle, this.playerCustomization);
@@ -2482,7 +2606,6 @@ class HighwayScene extends Phaser.Scene {
     this.clearAllInputs();
     this.playerCrash = createIdleCrashState();
     resetWheelieTrickState(this.playerTrickState);
-    this.prevTrickExtraPitchDeg = 0;
     this.scrapeSparkAccum = 0;
     this.bumpCooldown = 0;
     this.chaseState = null;
@@ -2576,7 +2699,6 @@ class HighwayScene extends Phaser.Scene {
     this.clearAllInputs();
     this.playerCrash = createIdleCrashState();
     resetWheelieTrickState(this.playerTrickState);
-    this.prevTrickExtraPitchDeg = 0;
     this.scrapeSparkAccum = 0;
     this.bumpCooldown = 0;
     this.chaseState = null;
@@ -2654,7 +2776,6 @@ class HighwayScene extends Phaser.Scene {
     this.clearAllInputs();
     this.playerCrash = createIdleCrashState();
     resetWheelieTrickState(this.playerTrickState);
-    this.prevTrickExtraPitchDeg = 0;
     this.scrapeSparkAccum = 0;
     this.bumpCooldown = 0;
     this.chaseState = null;
@@ -2785,6 +2906,10 @@ class HighwayScene extends Phaser.Scene {
       audioEngine.startEngine(this.bikeId);
       audioEngine.setRacePaused(false);
     }
+  }
+
+  public setLowQuality(enabled: boolean): void {
+    this.lowQuality = enabled;
   }
 
   public setForceTrafficVan(enabled: boolean): void {
@@ -3862,6 +3987,10 @@ export class FxMotoPhaserController {
 
   public setShowAnchors(enabled: boolean): void {
     this.highwayScene.setShowAnchors(enabled);
+  }
+
+  public setLowQuality(enabled: boolean): void {
+    this.highwayScene.setLowQuality(enabled);
   }
 
   public getLastPlayerHandErrorPx(): number {

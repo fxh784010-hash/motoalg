@@ -44,7 +44,9 @@ export interface BikeCustomization {
   wilaya?: string;
 }
 
-export type RiderStyleId = 'track_black' | 'track_blue' | 'vest_blue';
+export type RiderSkinId = 'fx_black' | 'fx_red' | 'fx_blue' | 'fx_green' | 'fx_white';
+
+export type RiderStyleId = RiderSkinId | 'track_black' | 'track_blue' | 'vest_blue';
 
 export interface UpgradeLevels {
   engine: number; // 1..4
@@ -110,6 +112,7 @@ export interface GarageSaveData {
   unlockedBikes: BikeModelId[];
   selectedBike: BikeModelId;
   selectedRider: RiderStyleId;
+  ownedRiders: RiderSkinId[];
   upgrades: Record<BikeModelId, UpgradeLevels>;
   customizations: Record<BikeModelId, BikeCustomization>;
   unlockedFinishes: PaintFinish[];

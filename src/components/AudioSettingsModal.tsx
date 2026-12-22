@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Flame,
   Gauge,
+  LayoutGrid,
   Power,
   SlidersHorizontal,
   Volume2,
@@ -21,6 +22,9 @@ interface AudioSettingsModalProps {
   selectedBike: BikeModelId;
   muted: boolean;
   settings: AudioVolumeSettings;
+  lowQuality: boolean;
+  onToggleLowQuality: () => void;
+  onOpenHudEditor: () => void;
   onToggleMute: () => void;
   onChangeSettings: (patch: Partial<AudioVolumeSettings>) => void;
   onClose: () => void;
@@ -30,6 +34,9 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
   selectedBike,
   muted,
   settings,
+  lowQuality,
+  onToggleLowQuality,
+  onOpenHudEditor,
   onToggleMute,
   onChangeSettings,
   onClose,
@@ -140,6 +147,39 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
               />
             </label>
           ))}
+        </div>
+
+        {/* Controls & Graphics */}
+        <div className="mt-3 bg-[#101926] border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenHudEditor();
+            }}
+            className="h-10 px-3.5 rounded-lg bg-[#152438] hover:bg-[#1C304A] border border-sky-400/70 text-sky-200 text-xs font-bold flex items-center gap-2 cursor-pointer transition"
+          >
+            <LayoutGrid className="w-4 h-4" />
+            <span>Customize HUD</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleLowQuality();
+            }}
+            aria-pressed={lowQuality}
+            className={`h-10 px-3.5 rounded-lg border text-xs font-bold flex items-center gap-2 cursor-pointer transition ${
+              lowQuality
+                ? 'bg-emerald-950/85 border-emerald-400 text-emerald-200'
+                : 'bg-[#0C141F] border-slate-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            <span>Low Graphics (60 FPS): {lowQuality ? 'ON' : 'OFF'}</span>
+          </button>
         </div>
 
         {/* Engine Profile Selector & Sound Test Bench */}

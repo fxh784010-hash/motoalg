@@ -99,6 +99,42 @@ export const RIDER_ANCHORS: Record<RiderStyleId, RiderAnchors> = {
     hand: { x: 142, y: 116 },
     foot: { x: 92, y: 248 },
   },
+  // New FX purchasable atlas skins (same anatomical rig proportions as existing riders)
+  fx_black: {
+    width: 161,
+    height: 265,
+    hips: { x: 29, y: 140 },
+    hand: { x: 144, y: 114 },
+    foot: { x: 110, y: 252 },
+  },
+  fx_red: {
+    width: 157,
+    height: 263,
+    hips: { x: 26, y: 136 },
+    hand: { x: 142, y: 116 },
+    foot: { x: 92, y: 248 },
+  },
+  fx_blue: {
+    width: 180,
+    height: 266,
+    hips: { x: 34, y: 142 },
+    hand: { x: 166, y: 114 },
+    foot: { x: 118, y: 252 },
+  },
+  fx_green: {
+    width: 161,
+    height: 265,
+    hips: { x: 29, y: 140 },
+    hand: { x: 144, y: 114 },
+    foot: { x: 110, y: 252 },
+  },
+  fx_white: {
+    width: 161,
+    height: 265,
+    hips: { x: 29, y: 140 },
+    hand: { x: 144, y: 114 },
+    foot: { x: 110, y: 252 },
+  },
 };
 
 /**

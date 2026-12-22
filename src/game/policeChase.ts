@@ -102,9 +102,11 @@ export interface PoliceChaseState {
 }
 
 const TRAFFIC_MODELS: { bikeId: BikeModelId; riderStyle: RiderStyleId }[] = [
-  { bikeId: 'driver_sport', riderStyle: 'track_black' },
-  { bikeId: 'driver_rr', riderStyle: 'vest_blue' },
-  { bikeId: 'tmax', riderStyle: 'track_blue' },
+  { bikeId: 'driver_sport', riderStyle: 'fx_black' },
+  { bikeId: 'driver_rr', riderStyle: 'fx_red' },
+  { bikeId: 'tmax', riderStyle: 'fx_blue' },
+  { bikeId: 'naked_triple', riderStyle: 'fx_green' },
+  { bikeId: 'sym_fiddle3', riderStyle: 'fx_white' },
 ];
 
 export function createIdleCrashState(): CrashState {

@@ -5,7 +5,16 @@ import { computeRiderIKPose, solveTwoBoneIK } from './riderIk';
 import type { RiderStyleId } from './types';
 import { createWheelieTrickState, getCompatibleTricks, stepWheelieTrickState } from './wheelieTricks';
 
-const RIDER_STYLES: RiderStyleId[] = ['track_blue', 'track_black', 'vest_blue'];
+const RIDER_STYLES: RiderStyleId[] = [
+  'fx_black',
+  'fx_red',
+  'fx_blue',
+  'fx_green',
+  'fx_white',
+  'track_blue',
+  'track_black',
+  'vest_blue',
+];
 
 test('solveTwoBoneIK preserves constant bone lengths even for out-of-reach targets', () => {
   const root = { x: 10, y: 20 };
@@ -115,3 +124,55 @@ test('computeRiderIKPose handles every compatible wheelie trick cleanly with zer
     }
   }
 });
+
+test('all 7 wheelie tricks transition smoothly across all 6 bikes and 3 skins with zero joint pops', () => {
+  const dt = 1 / 60;
+  for (const bikeId of BIKE_ORDER) {
+    const chassisScale = 0.78 * (BIKE_BODY_SCALE_MULT[bikeId] ?? 1);
+    for (const riderStyle of RIDER_STYLES) {
+      const state = createWheelieTrickState();
+      let prevHip: { x: number; y: number } | null = null;
+      let prevHead: { x: number; y: number } | null = null;
+      let prevGlove: { x: number; y: number } | null = null;
+      let prevShoe: { x: number; y: number } | null = null;
+
+      // Simulate 14 seconds: enter wheelie -> auto-switch tricks every 3s -> exit wheelie
+      for (let frame = 0; frame < 840; frame++) {
+        const wheelieActive = frame >= 30 && frame < 750;
+        const wheelieAngleDeg = wheelieActive ? 30 : 0;
+        stepWheelieTrickState(state, bikeId, wheelieAngleDeg, wheelieActive, dt, () => ((frame * 37) % 100) / 100);
+        const pose = computeRiderIKPose({
+          bikeId,
+          riderStyle,
+          wheelieAngleDeg: wheelieAngleDeg + state.extraPitchDeg,
+          leanPitchDeg: 0,
+          springLeanDeg: 0,
+          speedKmh: 95,
+          steerDeg: 0,
+          sprungOffsetPx: 0,
+          chassisScale,
+          animTimeSec: frame * dt,
+          trickState: state,
+        });
+
+        assert.ok(pose.maxStretchRatio <= 1.005, `${bikeId}/${riderStyle} frame ${frame} stretched ${pose.maxStretchRatio}`);
+        if (prevHip && prevHead && prevGlove && prevShoe && frame !== 30 && frame !== 750) {
+          // Generous bound for intentional trick animation velocity, catches single-frame snaps/pops
+          const dHip = Math.hypot(pose.hip.x - prevHip.x, pose.hip.y - prevHip.y);
+          const dHead = Math.hypot(pose.headPos.x - prevHead.x, pose.headPos.y - prevHead.y);
+          const dGlove = Math.hypot(pose.nearGlovePos.x - prevGlove.x, pose.nearGlovePos.y - prevGlove.y);
+          const dShoe = Math.hypot(pose.nearShoePos.x - prevShoe.x, pose.nearShoePos.y - prevShoe.y);
+          assert.ok(dHip < 45, `${bikeId}/${riderStyle}/${state.activeTrick} hip jump ${dHip.toFixed(1)}px at frame ${frame}`);
+          assert.ok(dHead < 55, `${bikeId}/${riderStyle}/${state.activeTrick} head jump ${dHead.toFixed(1)}px at frame ${frame}`);
+          assert.ok(dGlove < 65, `${bikeId}/${riderStyle}/${state.activeTrick} glove jump ${dGlove.toFixed(1)}px at frame ${frame}`);
+          assert.ok(dShoe < 65, `${bikeId}/${riderStyle}/${state.activeTrick} shoe jump ${dShoe.toFixed(1)}px at frame ${frame}`);
+        }
+        prevHip = pose.hip;
+        prevHead = pose.headPos;
+        prevGlove = pose.nearGlovePos;
+        prevShoe = pose.nearShoePos;
+      }
+    }
+  }
+});
+

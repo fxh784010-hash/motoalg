@@ -311,11 +311,12 @@ export function stepPlayerRacePhysics(
 export function createAiRacers(playerBikeId: BikeModelId, seed = 1): AiRacer[] {
   const sameClass = getSameClassBikeIds(playerBikeId);
   const names = ['Karim', 'Yacine', 'Amine', 'Sofiane', 'Mehdi', 'Nabil'];
-  const styles: AiRacer['riderStyle'][] = ['track_black', 'vest_blue', 'track_blue'];
+  const styles: AiRacer['riderStyle'][] = ['fx_black', 'fx_red', 'fx_blue', 'fx_green', 'fx_white'];
   const startLanes = [0, 1, 3];
   const playerSpec = BIKES[playerBikeId] ?? BIKES.tmax;
   const paceOffsets = [0.96, 0.91, 0.86];
 
+  const safeSeed = Math.abs(Math.floor(seed));
   return [0, 1, 2].map((idx) => {
     // Pick rivals strictly from the same class as the player's selected bike
     const bikeId = sameClass[(idx + (sameClass.length > 1 ? 1 : 0)) % sameClass.length];
@@ -325,9 +326,9 @@ export function createAiRacers(playerBikeId: BikeModelId, seed = 1): AiRacer[] {
 
     return {
       id: idx + 1,
-      name: names[(idx + Math.abs(Math.floor(seed))) % names.length],
+      name: names[(idx + safeSeed) % names.length],
       bikeId,
-      riderStyle: styles[idx % styles.length],
+      riderStyle: styles[(idx * 2 + safeSeed) % styles.length],
       customization: randomRivalCustomization(bikeId, seed * 13 + idx * 7 + 3),
       audioProfileId: getBikeAudioProfileId(bikeId),
       distanceM: 4 + idx * 4.5,

@@ -6,6 +6,12 @@ import {
   getDefaultCustomization,
   normalizeCustomization,
 } from './bikes';
+import {
+  DEFAULT_RIDER_SKIN,
+  RIDER_SKIN_LIST,
+  validateOwnedRiders,
+  validateSelectedRider,
+} from './riderSkins';
 import type {
   AudioProfileId,
   AudioVolumeSettings,
@@ -24,26 +30,13 @@ export const PRISON_STORAGE_KEY = 'FX_MOTO_ALGERIA_PRISON_V1';
 
 export const BIKE_MODELS: BikeModelSpec[] = BIKE_ORDER.map((id) => BIKES[id]);
 
-export const RIDER_STYLES: { id: RiderStyleId; label: string; swatch: string; helmetImg: string }[] = [
-  {
-    id: 'track_blue',
-    label: 'Blue / White Racing',
-    swatch: '#1D4ED8',
-    helmetImg: '/assets/sprites/helmet_blue_white.png',
-  },
-  {
-    id: 'track_black',
-    label: 'Black Street Adidas',
-    swatch: '#18181B',
-    helmetImg: '/assets/sprites/helmet_black_red.png',
-  },
-  {
-    id: 'vest_blue',
-    label: 'Red / Black Racing',
-    swatch: '#DC2626',
-    helmetImg: '/assets/sprites/helmet_red_white.png',
-  },
-];
+export const RIDER_STYLES: { id: RiderStyleId; label: string; swatch: string; helmetImg: string }[] =
+  RIDER_SKIN_LIST.map((skin) => ({
+    id: skin.id,
+    label: skin.name,
+    swatch: skin.swatch,
+    helmetImg: skin.previewImg,
+  }));
 
 export interface UpgradeSpec {
   key: keyof UpgradeLevels;
@@ -107,7 +100,8 @@ export const DEFAULT_SAVE_DATA: GarageSaveData = {
   // First bike (TMAX) is free & owned; driver_rr stays unlocked to preserve existing player progress
   unlockedBikes: ['tmax', 'driver_rr'],
   selectedBike: 'tmax',
-  selectedRider: 'track_black',
+  selectedRider: DEFAULT_RIDER_SKIN,
+  ownedRiders: [DEFAULT_RIDER_SKIN],
   upgrades: buildDefaultUpgradesMap(),
   customizations: buildDefaultCustomizationsMap(),
   unlockedFinishes: ['gloss', 'matte'],
@@ -199,10 +193,11 @@ export function loadSaveData(): GarageSaveData {
       wins: typeof parsed.wins === 'number' ? Math.max(0, Math.floor(parsed.wins)) : 0,
       unlockedBikes: Array.from(validUnlockedSet),
       selectedBike,
-      selectedRider:
-        parsed.selectedRider && RIDER_STYLES.some((r) => r.id === parsed.selectedRider)
-          ? parsed.selectedRider
-          : 'track_black',
+      ...(() => {
+        const ownedRiders = validateOwnedRiders(parsed.ownedRiders);
+        const selectedRider = validateSelectedRider(parsed.selectedRider, ownedRiders);
+        return { ownedRiders, selectedRider };
+      })(),
       upgrades,
       customizations,
       unlockedFinishes: Array.from(finishSet),
