@@ -45,6 +45,7 @@ interface GarageOverlayProps {
   onPreviewRider: (skinId: RiderSkinId) => void;
   onSelectRider: (skinId: RiderSkinId) => void;
   onBuyRider: (skinId: RiderSkinId) => { ok: boolean; error?: string };
+  onToggleHelmet: () => void;
   onBuyUpgrade: (bikeId: BikeModelId, key: keyof UpgradeLevels) => void;
   onOpenAudio: () => void;
   onOpenMultiplayer: () => void;
@@ -70,6 +71,7 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
   onPreviewRider,
   onSelectRider,
   onBuyRider,
+  onToggleHelmet,
   onBuyUpgrade,
   onOpenAudio,
   onOpenMultiplayer,
@@ -233,9 +235,24 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
           aria-label="Rider"
           className="pointer-events-auto flex flex-col gap-1 lg:gap-1.5 w-44 sm:w-48 lg:w-64 max-h-[60vh] overflow-y-auto bg-[#0B1018]/90 border border-slate-700/80 rounded-xl p-2 lg:p-3 shadow-2xl"
         >
-          <div className="flex items-center justify-between text-[9px] lg:text-xs uppercase tracking-wider text-slate-400 font-bold">
+          <div className="flex items-center justify-between gap-1 text-[9px] lg:text-xs uppercase tracking-wider text-slate-400 font-bold">
             <span>Rider</span>
-            <span className="text-sky-300 truncate max-w-[96px]">{activeRider.shortName}</span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                data-testid="garage-helmet-toggle"
+                aria-pressed={saveData.helmetEnabled}
+                onClick={onToggleHelmet}
+                className={`px-1.5 py-0.5 rounded border text-[9px] lg:text-[10px] font-bold normal-case tracking-normal cursor-pointer transition whitespace-nowrap ${
+                  saveData.helmetEnabled
+                    ? 'bg-emerald-950/90 border-emerald-400/80 text-emerald-200 hover:bg-emerald-900/90'
+                    : 'bg-slate-800/90 border-slate-500 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                Helmet: {saveData.helmetEnabled ? 'ON' : 'OFF'}
+              </button>
+              <span className="hidden lg:inline text-sky-300 truncate max-w-[72px]">{activeRider.shortName}</span>
+            </div>
           </div>
 
           <div className="flex flex-col gap-1 lg:gap-1.5">

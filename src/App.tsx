@@ -309,7 +309,8 @@ export default function App() {
           multiplayerClient.connect(
             s.selectedBike,
             s.selectedRider,
-            s.customizations[s.selectedBike]
+            s.customizations[s.selectedBike],
+            s.helmetEnabled
           );
         }
         const activePrison = loadPrisonState();
@@ -344,6 +345,7 @@ export default function App() {
           );
           setScreen('title');
         }
+        ctrl.setHelmetEnabled(s.helmetEnabled);
         ctrl.setLowQuality(loadLowQuality());
         ctrl.setOrientationPaused(window.innerHeight > window.innerWidth);
       },
@@ -521,6 +523,18 @@ export default function App() {
     });
   }, []);
 
+  const handleToggleHelmet = useCallback(() => {
+    audioEngine.playClick();
+    const current = saveRef.current;
+    const nextEnabled = !current.helmetEnabled;
+    const next: GarageSaveData = { ...current, helmetEnabled: nextEnabled };
+    saveRef.current = next;
+    setSaveData(next);
+    persistSaveData(next);
+    controllerRef.current?.setHelmetEnabled(nextEnabled);
+    multiplayerClient.setHelmetEnabled(nextEnabled);
+  }, []);
+
   const handleOpenHudEditor = useCallback(() => {
     audioEngine.playClick();
     setAudioModalOpen(false);
@@ -620,7 +634,12 @@ export default function App() {
         skinId,
         next.customizations[viewingBike]
       );
-      multiplayerClient.syncBikeSelection(viewingBike, skinId, next.customizations[viewingBike]);
+      multiplayerClient.syncBikeSelection(
+        viewingBike,
+        skinId,
+        next.customizations[viewingBike],
+        next.helmetEnabled
+      );
     },
     [viewingBike]
   );
@@ -673,7 +692,8 @@ export default function App() {
         multiplayerClient.syncBikeSelection(
           viewingBike,
           result.selectedRider,
-          next.customizations[viewingBike]
+          next.customizations[viewingBike],
+          next.helmetEnabled
         );
         return { ok: true };
       } finally {
@@ -1027,6 +1047,7 @@ export default function App() {
           onPreviewRider={handlePreviewRider}
           onSelectRider={handleSelectRider}
           onBuyRider={handleBuyRider}
+          onToggleHelmet={handleToggleHelmet}
           onBuyUpgrade={handleBuyUpgrade}
           onOpenAudio={handleOpenAudio}
           onOpenMultiplayer={handleOpenMultiplayer}
@@ -1104,7 +1125,9 @@ export default function App() {
           muted={saveData.muted}
           settings={saveData.audio}
           lowQuality={lowQuality}
+          helmetEnabled={saveData.helmetEnabled}
           onToggleLowQuality={handleToggleLowQuality}
+          onToggleHelmet={handleToggleHelmet}
           onOpenHudEditor={handleOpenHudEditor}
           onToggleMute={handleToggleMute}
           onChangeSettings={handleChangeAudioSettings}

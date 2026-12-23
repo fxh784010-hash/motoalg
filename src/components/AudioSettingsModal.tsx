@@ -23,7 +23,9 @@ interface AudioSettingsModalProps {
   muted: boolean;
   settings: AudioVolumeSettings;
   lowQuality: boolean;
+  helmetEnabled: boolean;
   onToggleLowQuality: () => void;
+  onToggleHelmet: () => void;
   onOpenHudEditor: () => void;
   onToggleMute: () => void;
   onChangeSettings: (patch: Partial<AudioVolumeSettings>) => void;
@@ -35,7 +37,9 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
   muted,
   settings,
   lowQuality,
+  helmetEnabled,
   onToggleLowQuality,
+  onToggleHelmet,
   onOpenHudEditor,
   onToggleMute,
   onChangeSettings,
@@ -162,6 +166,24 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
           >
             <LayoutGrid className="w-4 h-4" />
             <span>Customize HUD</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="settings-helmet-toggle"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleHelmet();
+            }}
+            aria-pressed={helmetEnabled}
+            className={`h-10 px-3.5 rounded-lg border text-xs font-bold flex items-center gap-2 cursor-pointer transition ${
+              helmetEnabled
+                ? 'bg-emerald-950/85 border-emerald-400 text-emerald-200'
+                : 'bg-[#0C141F] border-slate-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            <span>Helmet: {helmetEnabled ? 'ON' : 'OFF'}</span>
           </button>
 
           <button

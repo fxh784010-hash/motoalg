@@ -106,6 +106,7 @@ export const DEFAULT_SAVE_DATA: GarageSaveData = {
   customizations: buildDefaultCustomizationsMap(),
   unlockedFinishes: ['gloss', 'matte'],
   muted: false,
+  helmetEnabled: true,
   audio: { ...DEFAULT_AUDIO_VOLUME_SETTINGS },
 };
 
@@ -202,6 +203,7 @@ export function loadSaveData(): GarageSaveData {
       customizations,
       unlockedFinishes: Array.from(finishSet),
       muted: Boolean(parsed.muted),
+      helmetEnabled: typeof parsed.helmetEnabled === 'boolean' ? parsed.helmetEnabled : true,
       audio: normalizeAudioSettings(parsed.audio),
     };
   } catch {

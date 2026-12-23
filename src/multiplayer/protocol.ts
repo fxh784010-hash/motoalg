@@ -47,6 +47,7 @@ export interface RoomPlayerInfo {
   bikeClass?: BikeClass;
   customization?: BikeCustomization;
   riderStyle: RiderStyleId;
+  helmetOn?: boolean;
   laneSlot: number; // 0..3 starting grid lane
   ready: boolean;
   connected: boolean;
@@ -78,6 +79,7 @@ export const MOTION_FLAG_BRAKING = 1 << 1;
 export const MOTION_FLAG_FINISHED = 1 << 2;
 export const MOTION_FLAG_BURNOUT = 1 << 3;
 export const MOTION_FLAG_ARRESTED = 1 << 4;
+export const MOTION_FLAG_HELMET_OFF = 1 << 5;
 
 /**
  * Compact movement state sent from client -> server at ~20 Hz.
@@ -134,6 +136,7 @@ export interface PlayerHelloPayload {
   bikeClass?: BikeClass;
   customization?: BikeCustomization;
   riderStyle: RiderStyleId;
+  helmetOn?: boolean;
 }
 
 export interface SessionWelcomePayload {

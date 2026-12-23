@@ -44,7 +44,14 @@ export interface BikeCustomization {
   wilaya?: string;
 }
 
-export type RiderSkinId = 'fx_black' | 'fx_red' | 'fx_blue' | 'fx_green' | 'fx_white';
+export type RiderSkinId =
+  | 'fx_black'
+  | 'fx_red'
+  | 'fx_blue'
+  | 'fx_green'
+  | 'fx_white'
+  | 'fx_pro_black'
+  | 'fx_pro_green';
 
 export type RiderStyleId = RiderSkinId | 'track_black' | 'track_blue' | 'vest_blue';
 
@@ -117,6 +124,7 @@ export interface GarageSaveData {
   customizations: Record<BikeModelId, BikeCustomization>;
   unlockedFinishes: PaintFinish[];
   muted: boolean;
+  helmetEnabled: boolean;
   audio: AudioVolumeSettings;
 }
 

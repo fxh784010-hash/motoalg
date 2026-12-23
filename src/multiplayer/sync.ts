@@ -12,6 +12,7 @@ import {
   MOTION_FLAG_BRAKING,
   MOTION_FLAG_BURNOUT,
   MOTION_FLAG_FINISHED,
+  MOTION_FLAG_HELMET_OFF,
   MOTION_FLAG_WHEELIE,
   MP_INTERPOLATION_DELAY_MS,
   MP_MAX_EXTRAPOLATION_MS,
@@ -36,7 +37,8 @@ export function packMotionState(
   throttle: number,
   brakePressure: number,
   nowMs: number,
-  arrested = false
+  arrested = false,
+  helmetOn = true
 ): CompactClientMotionState {
   let flags = 0;
   if (player.isWheelie) flags |= MOTION_FLAG_WHEELIE;
@@ -44,6 +46,7 @@ export function packMotionState(
   if (player.distanceM >= MP_RACE_LENGTH_M) flags |= MOTION_FLAG_FINISHED;
   if (player.isBurnout) flags |= MOTION_FLAG_BURNOUT;
   if (arrested) flags |= MOTION_FLAG_ARRESTED;
+  if (!helmetOn) flags |= MOTION_FLAG_HELMET_OFF;
 
   return {
     d: q2(Math.max(0, player.distanceM)),
@@ -93,6 +96,7 @@ export interface DecodedRemoteRacer {
   isBurnout: boolean;
   finished: boolean;
   arrested: boolean;
+  helmetOn: boolean;
   wheelSpinRad: number;
   rearWheelSpinRad: number;
 }
@@ -109,6 +113,7 @@ interface RemoteTrack {
   bikeClass?: BikeClass;
   customization?: BikeCustomization;
   riderStyle: RiderStyleId;
+  helmetOn?: boolean;
   samples: SnapshotSample[];
   wheelSpinRad: number;
   rearWheelSpinRad: number;
@@ -144,7 +149,8 @@ export class RemoteSyncInterpolator {
     bikeId: BikeModelId,
     riderStyle: RiderStyleId,
     bikeClass?: BikeClass,
-    customization?: BikeCustomization
+    customization?: BikeCustomization,
+    helmetOn?: boolean
   ): void {
     const existing = this.tracks.get(playerId);
     if (existing) {
@@ -153,6 +159,7 @@ export class RemoteSyncInterpolator {
       existing.bikeClass = bikeClass;
       existing.customization = customization;
       existing.riderStyle = riderStyle;
+      if (typeof helmetOn === 'boolean') existing.helmetOn = helmetOn;
     } else {
       this.tracks.set(playerId, {
         playerId,
@@ -161,6 +168,7 @@ export class RemoteSyncInterpolator {
         bikeClass,
         customization,
         riderStyle,
+        helmetOn,
         samples: [],
         wheelSpinRad: 0,
         rearWheelSpinRad: 0,
@@ -238,6 +246,7 @@ export class RemoteSyncInterpolator {
           isBurnout: Boolean(s.f & MOTION_FLAG_BURNOUT),
           finished: Boolean(s.f & MOTION_FLAG_FINISHED),
           arrested: Boolean(s.f & MOTION_FLAG_ARRESTED),
+          helmetOn: (s.f & MOTION_FLAG_HELMET_OFF) === 0 && (track.helmetOn ?? true),
         };
       } else {
         const latest = samples[samples.length - 1];
@@ -270,6 +279,7 @@ export class RemoteSyncInterpolator {
             isBurnout: Boolean(s.f & MOTION_FLAG_BURNOUT),
             finished: Boolean(s.f & MOTION_FLAG_FINISHED),
             arrested: Boolean(s.f & MOTION_FLAG_ARRESTED),
+            helmetOn: (s.f & MOTION_FLAG_HELMET_OFF) === 0 && (track.helmetOn ?? true),
           };
         } else {
           // Find bracketing pair [s0, s1] around renderTimeMs
@@ -306,6 +316,7 @@ export class RemoteSyncInterpolator {
             isBurnout: Boolean(flags & MOTION_FLAG_BURNOUT),
             finished: Boolean(flags & MOTION_FLAG_FINISHED),
             arrested: Boolean(flags & MOTION_FLAG_ARRESTED),
+            helmetOn: (flags & MOTION_FLAG_HELMET_OFF) === 0 && (track.helmetOn ?? true),
           };
         }
       }

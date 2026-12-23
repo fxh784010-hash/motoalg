@@ -153,6 +153,7 @@ export class MultiplayerClient {
   private lastSelectedBike: BikeModelId = 'tmax';
   private lastSelectedRider: RiderStyleId = 'fx_black';
   private lastSelectedCustomization: BikeCustomization | undefined = undefined;
+  private lastHelmetOn = true;
 
   private clockSync = new ServerClockSync();
   private interpolator = new RemoteSyncInterpolator();
@@ -229,11 +230,13 @@ export class MultiplayerClient {
   public connect(
     bikeId: BikeModelId,
     riderStyle: RiderStyleId,
-    customization?: BikeCustomization
+    customization?: BikeCustomization,
+    helmetOn?: boolean
   ): void {
     this.lastSelectedBike = bikeId;
     this.lastSelectedRider = riderStyle;
     if (customization) this.lastSelectedCustomization = customization;
+    if (typeof helmetOn === 'boolean') this.lastHelmetOn = helmetOn;
 
     if (!isValidServerUrl(this.serverUrl)) {
       this.status = 'unconfigured';
@@ -283,6 +286,7 @@ export class MultiplayerClient {
         bikeClass: BIKES[this.lastSelectedBike]?.bikeClass,
         customization: this.lastSelectedCustomization,
         riderStyle: this.lastSelectedRider,
+        helmetOn: this.lastHelmetOn,
       });
       this.emit();
     });
@@ -383,7 +387,8 @@ export class MultiplayerClient {
             p.bikeId,
             p.riderStyle,
             p.bikeClass ?? BIKES[p.bikeId]?.bikeClass,
-            p.customization
+            p.customization,
+            p.helmetOn
           );
         }
       }
@@ -437,7 +442,8 @@ export class MultiplayerClient {
           p.bikeId,
           p.riderStyle,
           p.bikeClass ?? BIKES[p.bikeId]?.bikeClass,
-          p.customization
+          p.customization,
+          p.helmetOn
         );
       }
     }
@@ -561,18 +567,33 @@ export class MultiplayerClient {
   public syncBikeSelection(
     bikeId: BikeModelId,
     riderStyle: RiderStyleId,
-    customization?: BikeCustomization
+    customization?: BikeCustomization,
+    helmetOn?: boolean
   ): void {
     this.lastSelectedBike = bikeId;
     this.lastSelectedRider = riderStyle;
     if (customization) this.lastSelectedCustomization = customization;
+    if (typeof helmetOn === 'boolean') this.lastHelmetOn = helmetOn;
     if (!this.socket?.connected || !this.room) return;
     this.socket.emit(MP_EVENTS.ROOM_BIKE, {
       bikeId,
       bikeClass: BIKES[bikeId]?.bikeClass,
       customization: customization ?? this.lastSelectedCustomization,
       riderStyle,
+      helmetOn: this.lastHelmetOn,
     });
+  }
+
+  public setHelmetEnabled(helmetOn: boolean): void {
+    this.lastHelmetOn = helmetOn;
+    if (this.socket?.connected && this.room) {
+      this.syncBikeSelection(
+        this.lastSelectedBike,
+        this.lastSelectedRider,
+        this.lastSelectedCustomization,
+        helmetOn
+      );
+    }
   }
 
   /**
@@ -585,7 +606,14 @@ export class MultiplayerClient {
   ): void {
     if (!this.socket?.connected || !this.room || this.room.phase !== 'racing') return;
     const nowMs = Date.now();
-    const packed = packMotionState(player, throttle, brakePressure, nowMs, this.arrestedFlag);
+    const packed = packMotionState(
+      player,
+      throttle,
+      brakePressure,
+      nowMs,
+      this.arrestedFlag,
+      this.lastHelmetOn
+    );
     if (shouldSendMotionUpdate(this.lastSentMotion, packed, nowMs, this.lastSentTimeMs)) {
       this.lastSentMotion = packed;
       this.lastSentTimeMs = nowMs;
@@ -596,7 +624,7 @@ export class MultiplayerClient {
   public notifyArrested(player: PlayerRaceState): void {
     this.arrestedFlag = true;
     if (!this.socket?.connected || !this.room) return;
-    const packed = packMotionState(player, 0, 1, Date.now(), true);
+    const packed = packMotionState(player, 0, 1, Date.now(), true, this.lastHelmetOn);
     this.socket.emit(MP_EVENTS.RACE_STATE, packed);
     this.socket.emit(MP_EVENTS.PLAYER_ARRESTED, {
       playerId: this.identity.playerId,

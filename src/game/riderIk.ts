@@ -1,6 +1,7 @@
 import { BIKES } from './bikes';
 import {
   getActiveTrickWeights,
+  WHEELIE_POSE_CONFIG,
   type WheelieTrickId,
   type WheelieTrickState,
 } from './wheelieTricks';
@@ -32,7 +33,7 @@ export const BIKE_ANCHORS: Record<BikeModelId, BikeAnchors> = {
   tmax: {
     seat: { x: 266, y: 108 },
     grip: { x: 409, y: 63 },
-    footpeg: { x: 388, y: 242 },
+    footpeg: { x: 388, y: 222 },
     rearWheelContact: { x: 99, y: 323 },
     barsOver: { x: 432, y: 74 },
     tailScrape: { x: 18, y: 210 },
@@ -92,7 +93,7 @@ export interface BoneSegment {
 }
 
 export interface RiderIKDimensions {
-  /** Base anatomical bone lengths at riderScale = 1 (roughly matched to chassisScale = 0.78) */
+  /** Exact native atlas pixel bone lengths measured directly from public/assets/riders/*\/atlas.png */
   torsoLen: number;
   neckOffset: number;
   upperArmLen: number;
@@ -104,13 +105,36 @@ export interface RiderIKDimensions {
 }
 
 export const RIDER_IK_BASE_DIMS: RiderIKDimensions = {
-  torsoLen: 72,
-  neckOffset: 2,
-  upperArmLen: 52,
-  forearmLen: 48,
-  thighLen: 82,
-  shinLen: 80,
-  shoulderAlongTorso: 62,
+  torsoLen: 98,
+  neckOffset: 10,
+  upperArmLen: 56,
+  forearmLen: 59,
+  thighLen: 106,
+  shinLen: 108,
+  shoulderAlongTorso: 86,
+};
+
+export const RIDER_HEAD_TO_CROWN_PX = 96;
+
+const BIKE_REAR_WHEEL_DIAMETER_PX: Record<BikeModelId, number> = {
+  tmax: 79 * 2,
+  driver_rr: 84 * 2,
+  driver_sport: 79 * 2,
+  sym_fiddle3: 76 * 2,
+  naked_triple: 79 * 2,
+  peugeot_vogue: 86 * 2,
+};
+
+const BIKE_SEATED_TORSO_DEG: Record<
+  BikeModelId,
+  { idle: number; speedDelta: number; hipShiftX: number; wheelieLeanBackDeg: number }
+> = {
+  tmax: { idle: -58, speedDelta: 6, hipShiftX: 10, wheelieLeanBackDeg: 11 },
+  driver_rr: { idle: -54, speedDelta: 10, hipShiftX: 10, wheelieLeanBackDeg: 11 },
+  driver_sport: { idle: -54, speedDelta: 10, hipShiftX: 10, wheelieLeanBackDeg: 12 },
+  sym_fiddle3: { idle: -56, speedDelta: 6, hipShiftX: 14, wheelieLeanBackDeg: 11 },
+  naked_triple: { idle: -54, speedDelta: 10, hipShiftX: 8, wheelieLeanBackDeg: 12 },
+  peugeot_vogue: { idle: -48, speedDelta: 8, hipShiftX: 16, wheelieLeanBackDeg: 10 },
 };
 
 export interface RiderIKResult {
@@ -151,7 +175,7 @@ export interface RiderIKResult {
   nearShoePos: Vec2;
   nearShoeAngleDeg: number;
 
-  // Effective bone scale (never stretches mid-animation!)
+  // Effective bone scale (single uniform scale factor across every part!)
   boneScale: number;
 
   // Verification errors in container px
@@ -159,7 +183,6 @@ export interface RiderIKResult {
   farHandGripErrorPx: number;
   nearFootPegErrorPx: number;
   farFootPegErrorPx: number;
-  /** Whether hands are intentionally locked to grips right now (e.g. false during one_hand_wave) */
   nearHandLockedToGrip: boolean;
   farHandLockedToGrip: boolean;
   nearFootLockedToPeg: boolean;
@@ -241,7 +264,6 @@ export function solveTwoBoneIK(
   const dirX = rawDist > 1e-4 ? dx / rawDist : 1;
   const dirY = rawDist > 1e-4 ? dy / rawDist : 0;
 
-  // Law of cosines for angle at root joint
   const cosAngle = Math.max(-1, Math.min(1, (L1 * L1 + dist * dist - L2 * L2) / (2 * L1 * dist)));
   const sinAngle = Math.sqrt(Math.max(0, 1 - cosAngle * cosAngle));
 
@@ -253,7 +275,6 @@ export function solveTwoBoneIK(
     y: root.y + Math.sin(shoulderAngle) * L1,
   };
 
-  // Exact end position at distance L2 from mid along clamped target direction
   const endTarget: Vec2 = {
     x: root.x + dirX * dist,
     y: root.y + dirY * dist,
@@ -274,22 +295,42 @@ export function solveTwoBoneIK(
 }
 
 /**
- * Computes consistent rider anatomical bone scale for a bike so EVERY bike
- * lets the rider comfortably wrap grips AND plant feet on pegs with ZERO overstretch.
+ * Single uniform rider scale factor computed from rear wheel diameter and reach constraints,
+ * guaranteeing hands stay wrapped on grips even at full backward wheelie lean (-11 deg)
+ * and feet stay planted on pegs/footboard with zero stretching.
  */
 export function computeRiderBoneScale(bikeId: BikeModelId, chassisScale: number): number {
   const b = BIKE_ANCHORS[bikeId];
+  const seated = BIKE_SEATED_TORSO_DEG[bikeId];
   const s = chassisScale;
-  const seatToGrip = Math.hypot(b.grip.x - b.seat.x, b.grip.y - b.seat.y) * s;
-  const seatToPeg = Math.hypot(b.footpeg.x - b.seat.x, b.footpeg.y - b.seat.y) * s;
 
-  const armReach = (RIDER_IK_BASE_DIMS.upperArmLen + RIDER_IK_BASE_DIMS.forearmLen) * 0.90;
-  const armFit = seatToGrip / (armReach + RIDER_IK_BASE_DIMS.shoulderAlongTorso * 0.45);
+  // Target human proportions relative to rear wheel diameter
+  const wheelScale = (BIKE_REAR_WHEEL_DIAMETER_PX[bikeId] * s) / 146;
 
-  const legReach = (RIDER_IK_BASE_DIMS.thighLen + RIDER_IK_BASE_DIMS.shinLen) * 0.90;
-  const legFit = (seatToPeg + 16) / legReach;
+  // Check grip reach at full backward wheelie lean so arms stay nearly straight with slight elbow bend
+  const leanRad = ((seated.idle - seated.wheelieLeanBackDeg - 2) * Math.PI) / 180;
+  const armMax = (RIDER_IK_BASE_DIMS.upperArmLen + RIDER_IK_BASE_DIMS.forearmLen) * 0.94;
+  const legMax = (RIDER_IK_BASE_DIMS.thighLen + RIDER_IK_BASE_DIMS.shinLen) * 0.94;
 
-  return Math.max(0.92, Math.min(1.20, Math.max(armFit, legFit)));
+  const gripDx = (b.grip.x - b.seat.x) * s;
+  const gripDy = (b.grip.y - b.seat.y) * s;
+  const pegDist = Math.hypot((b.footpeg.x - b.seat.x) * s, (b.footpeg.y - b.seat.y) * s);
+
+  let k = Math.max(0.76, Math.min(0.88, wheelScale));
+  for (let i = 0; i < 6; i++) {
+    const shX = seated.hipShiftX * k + Math.cos(leanRad) * RIDER_IK_BASE_DIMS.shoulderAlongTorso * k;
+    const shY = -6 * k + Math.sin(leanRad) * RIDER_IK_BASE_DIMS.shoulderAlongTorso * k;
+    const distGrip = Math.hypot(gripDx - shX, gripDy - shY);
+    const neededArmK = distGrip / armMax;
+    const neededLegK = pegDist / legMax;
+    const needed = Math.max(neededArmK, neededLegK);
+    if (needed > k) {
+      k = Math.min(0.88, needed * 1.015);
+    } else {
+      break;
+    }
+  }
+  return k;
 }
 
 interface TrickTargetOffsets {
@@ -316,6 +357,19 @@ function buildTrickTargets(
   animPhase: number
 ): TrickTargetOffsets {
   switch (trick) {
+    case 'twelve_oclock':
+      // Rigidly seated: hips on seat, chest open, head up looking forward, both hands on grips & feet on pegs
+      return {
+        hipOffset: { x: 0, y: 0 },
+        torsoAngleDeltaDeg: -2,
+        headAngleDeltaDeg: -6,
+        nearFootTarget: undefined,
+        farFootTarget: undefined,
+        nearShoeAngleDeg: 0,
+        farShoeAngleDeg: 0,
+        nearKneeForward: true,
+        farKneeForward: true,
+      };
     case 'stand_on_pegs':
       return {
         hipOffset: { x: (footpeg.x - seat.x) * 0.42 - 14 * k, y: -56 * k },
@@ -334,7 +388,6 @@ function buildTrickTargets(
         hipOffset: { x: -3 * k, y: -2 * k },
         torsoAngleDeltaDeg: -10,
         headAngleDeltaDeg: 6,
-        // Near hand waves high & proud while far hand stays tightly locked to grip!
         nearHandTarget: {
           x: seat.x - 10 * k + wave * 18 * k,
           y: seat.y - 108 * k + Math.abs(wave) * 6 * k,
@@ -371,7 +424,6 @@ function buildTrickTargets(
         hipOffset: { x: -6 * k, y: -5 * k },
         torsoAngleDeltaDeg: -14,
         headAngleDeltaDeg: 10,
-        // Both feet swung gracefully off to the near side below the seat
         nearFootTarget: { x: seat.x + 28 * k + sway, y: seat.y + 62 * k },
         farFootTarget: { x: seat.x + 14 * k + sway, y: seat.y + 66 * k },
         nearShoeAngleDeg: 18,
@@ -385,7 +437,6 @@ function buildTrickTargets(
         hipOffset: { x: -16 * k, y: -4 * k },
         torsoAngleDeltaDeg: -22,
         headAngleDeltaDeg: 16,
-        // Draped up & over the handlebars/tank while hands stay locked on grips!
         nearFootTarget: { x: barsOver.x + 12 * k, y: barsOver.y - 6 * k },
         farFootTarget: { x: barsOver.x + 4 * k, y: barsOver.y - 12 * k },
         nearShoeAngleDeg: 38,
@@ -399,7 +450,6 @@ function buildTrickTargets(
         hipOffset: { x: -6 * k, y: -64 * k },
         torsoAngleDeltaDeg: -16,
         headAngleDeltaDeg: 12,
-        // Balancing arms spread dynamically while feet stand firmly on seat!
         nearHandTarget: { x: seat.x - 16 * k + bal, y: seat.y - 126 * k },
         farHandTarget: { x: grip.x - 24 * k - bal * 0.5, y: grip.y - 68 * k },
         nearFootTarget: { x: seat.x + 6 * k, y: seat.y - 2 * k },
@@ -410,29 +460,19 @@ function buildTrickTargets(
         farKneeForward: true,
       };
     }
-    case 'twelve_oclock':
-      return {
-        hipOffset: { x: -10 * k, y: -2 * k },
-        torsoAngleDeltaDeg: 10,
-        headAngleDeltaDeg: -18,
-        // Hands tightly locked to grips, rear foot bracing smoothly behind peg
-        nearFootTarget: { x: footpeg.x - 14 * k, y: footpeg.y + 4 * k },
-        farFootTarget: { x: footpeg.x, y: footpeg.y },
-        nearShoeAngleDeg: -10,
-        farShoeAngleDeg: 2,
-        nearKneeForward: true,
-        farKneeForward: true,
-      };
   }
 }
 
 /**
  * Solves the complete 14-segment jointed rider pose in ONE transform stack
- * (pivot = rearWheelContact). Anchors move seamlessly with suspension, braking,
- * steering, lean, and wheelie tricks.
+ * (pivot = rearWheelContact). During wheelies, the rider leans BACK 8–14 deg relative
+ * to the bike with chest open, head up looking forward, hands wrapped on grips,
+ * hips seated, and feet planted on pegs/footboard.
  */
 export function computeRiderIKPose(input: RiderIKInput): RiderIKResult {
+  const cfg = WHEELIE_POSE_CONFIG;
   const bike = BIKE_ANCHORS[input.bikeId];
+  const seated = BIKE_SEATED_TORSO_DEG[input.bikeId];
   const s = input.chassisScale;
   const k = computeRiderBoneScale(input.bikeId, s);
   const pivot: Vec2 = { x: 0, y: 0 };
@@ -456,24 +496,42 @@ export function computeRiderIKPose(input: RiderIKInput): RiderIKResult {
   const t = input.animTimeSec ?? 0;
   const speedRatio = Math.max(0, Math.min(1, input.speedKmh / 150));
 
-  // Subtle alive breathing + asphalt rhythm (zero snapping, stays inside comfortable joint reach)
-  const breath = Math.sin(t * 2.5) * 1.4 + Math.sin(t * 6.5) * 0.5 * speedRatio;
-  const baseTorsoAngleDeg = isUpright
-    ? -66 + Math.max(0, Math.min(10, (input.speedKmh - 50) * 0.14))
-    : -52 + Math.max(0, Math.min(16, (input.speedKmh - 45) * 0.12));
+  // Rider backward weight shift driven by lagged trickState.riderWeight (or fallback from wheelieAngleDeg)
+  const wheelieWeight = input.trickState
+    ? input.trickState.riderWeight
+    : Math.max(0, Math.min(1, (Math.max(0, input.wheelieAngleDeg) - 6) / 14));
+  const clampedLeanBackDeg = Math.max(
+    cfg.leanBackMinDeg,
+    Math.min(cfg.leanBackMaxDeg, seated.wheelieLeanBackDeg)
+  );
+  const holdSwayDeg = input.trickState ? input.trickState.swayDeg : 0;
+  const holdBreathBobPx = input.trickState ? input.trickState.breathBobPx : 0;
+  const landingRiderBouncePx = input.trickState ? input.trickState.riderBouncePx : 0;
 
-  // Normal riding baseline targets
-  const normalHip: Vec2 = { x: seat.x - 4 * k, y: seat.y - 10 * k };
+  // Gentle idle breathing only when not in wheelie (wheelie uses cfg hold sway + breathing bob)
+  const idleBreath = (1 - wheelieWeight) * (Math.sin(t * 2.5) * 1.1 + Math.sin(t * 6.5) * 0.4 * speedRatio);
+  const speedLeanDeg = Math.max(0, Math.min(seated.speedDelta, (input.speedKmh - 45) * 0.09)) * (1 - wheelieWeight);
+
+  // Hips stay rigidly on seat (with tiny breathing bob & landing absorption spring offset)
+  const normalHip: Vec2 = {
+    x: seat.x + seated.hipShiftX * k,
+    y: seat.y - 6 * k + holdBreathBobPx + landingRiderBouncePx,
+  };
+
+  // Torso leans BACK (-angle in Canvas2D CW coordinates) relative to the bike during a wheelie!
   const normalTorsoDeg =
-    baseTorsoAngleDeg +
-    input.springLeanDeg * (isUpright ? 0.25 : 0.42) +
-    Math.max(0, input.wheelieAngleDeg) * 0.22 +
-    breath;
-  const normalHeadDeg = -Math.max(0, input.wheelieAngleDeg) * 0.25 + (normalTorsoDeg + 58) * 0.22;
+    seated.idle +
+    speedLeanDeg +
+    input.springLeanDeg * (isUpright ? 0.22 : 0.35) * (1 - wheelieWeight * 0.5) -
+    clampedLeanBackDeg * wheelieWeight +
+    holdSwayDeg +
+    idleBreath;
+
+  // Head stays up looking forward, tilted slightly back (~7 deg) with zero shoulder clipping
+  const normalHeadDeg = -cfg.headTiltBackDeg * wheelieWeight + holdSwayDeg * 0.45;
 
   const farFootBase: Vec2 = { x: footpeg.x + 6 * k, y: footpeg.y - 3 * k };
 
-  // Blend in trick target offsets (supports smooth 0.3s entry, exit, AND trick-to-trick crossfade!)
   let hipOffsetX = 0;
   let hipOffsetY = 0;
   let torsoDelta = 0;
@@ -518,7 +576,12 @@ export function computeRiderIKPose(input: RiderIKInput): RiderIKResult {
       }
       if (trg.nearFootTarget) {
         nearFootTarget = lerpV(nearFootTarget, trg.nearFootTarget, w);
-        if (trick === 'one_leg_kick' || trick === 'side_saddle' || trick === 'legs_over_bars' || trick === 'stand_on_seat') {
+        if (
+          trick === 'one_leg_kick' ||
+          trick === 'side_saddle' ||
+          trick === 'legs_over_bars' ||
+          trick === 'stand_on_seat'
+        ) {
           nearFootLockW -= w;
         }
       }
@@ -540,7 +603,10 @@ export function computeRiderIKPose(input: RiderIKInput): RiderIKResult {
   }
 
   const hip: Vec2 = { x: normalHip.x + hipOffsetX, y: normalHip.y + hipOffsetY };
-  const torsoAngleDeg = Math.max(-108, Math.min(-18, normalTorsoDeg + torsoDelta));
+  const torsoAngleDeg = Math.max(
+    cfg.maxTorsoBackDeg,
+    Math.min(cfg.maxTorsoFwdDeg, normalTorsoDeg + torsoDelta)
+  );
   const torsoRad = (torsoAngleDeg * Math.PI) / 180;
 
   const shoulderLen = RIDER_IK_BASE_DIMS.shoulderAlongTorso * k;
@@ -555,7 +621,10 @@ export function computeRiderIKPose(input: RiderIKInput): RiderIKResult {
     x: Math.cos(torsoRad) * neckLen,
     y: Math.sin(torsoRad) * neckLen,
   });
-  const headAngleDeg = Math.max(-28, Math.min(28, normalHeadDeg + headDelta));
+  const headAngleDeg = Math.max(
+    -cfg.maxHeadAngleDeg,
+    Math.min(cfg.maxHeadAngleDeg, normalHeadDeg + headDelta)
+  );
 
   const uArm = RIDER_IK_BASE_DIMS.upperArmLen * k;
   const fArm = RIDER_IK_BASE_DIMS.forearmLen * k;
@@ -566,7 +635,7 @@ export function computeRiderIKPose(input: RiderIKInput): RiderIKResult {
   const nearArmSol = solveTwoBoneIK(shoulder, nearHandTarget, uArm, fArm, 1);
   const farArmSol = solveTwoBoneIK(farShoulder, farHandTarget, uArm, fArm, 1);
 
-  // Legs: bendSign = -1 bends knee forward/up relative to hip -> footpeg (natural riding tuck!)
+  // Legs: bendSign = -1 bends knee forward/up relative to hip -> footpeg (thighs close to tank/seat!)
   const farHip: Vec2 = { x: hip.x + 4 * k, y: hip.y - 2 * k };
   const nearLegSol = solveTwoBoneIK(hip, nearFootTarget, thigh, shin, nearKneeForward ? -1 : 1);
   const farLegSol = solveTwoBoneIK(farHip, farFootTarget, thigh, shin, farKneeForward ? -1 : 1);

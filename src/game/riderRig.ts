@@ -135,6 +135,20 @@ export const RIDER_ANCHORS: Record<RiderStyleId, RiderAnchors> = {
     hand: { x: 144, y: 114 },
     foot: { x: 110, y: 252 },
   },
+  fx_pro_black: {
+    width: 161,
+    height: 265,
+    hips: { x: 29, y: 140 },
+    hand: { x: 144, y: 114 },
+    foot: { x: 110, y: 252 },
+  },
+  fx_pro_green: {
+    width: 161,
+    height: 265,
+    hips: { x: 29, y: 140 },
+    hand: { x: 144, y: 114 },
+    foot: { x: 110, y: 252 },
+  },
 };
 
 /**

@@ -1,8 +1,14 @@
 import type Phaser from 'phaser';
+import {
+  PRO_RIDER_CONFIG,
+  type ProRiderAtlasManifest,
+  type ProRiderPoseName,
+} from './proRiderConfig';
 import { RIDER_IK_BASE_DIMS } from './riderIk';
 import {
   RIDER_SKIN_CONFIG,
   getLegacyFallbackStyle,
+  isProRiderSkin,
   isRiderSkinId,
   resolveSkinForRender,
   type RiderAtlasFrame,
@@ -210,6 +216,7 @@ const FX_SKINS: Record<LegacyRiderStyleId, FxSkinPalette> = {
 
 export interface RiderPartTextureKeys {
   head: string;
+  headNeck: string;
   headHoodie: string;
   torso: string;
   pelvis: string;
@@ -239,6 +246,7 @@ export function getRiderPartKeys(style: RiderStyleId): RiderPartTextureKeys {
     const p = `fxa_${skinId}`;
     return {
       head: `${p}_head_plain`,
+      headNeck: `${p}_head_neck`,
       headHoodie: `${p}_head_hoodie`,
       torso: `${p}_torso`,
       pelvis: `${p}_pelvis`,
@@ -266,6 +274,7 @@ export function getRiderPartKeys(style: RiderStyleId): RiderPartTextureKeys {
   const p = `rik_${legacy}`;
   return {
     head: `${p}_head`,
+    headNeck: `${p}_head`,
     headHoodie: `${p}_head`,
     torso: `${p}_torso`,
     pelvis: `${p}_torso`,
@@ -650,7 +659,7 @@ export const RIDER_PART_PAD_PX = 16;
 
 export function getRiderShoeOriginRatio(style: RiderStyleId): { x: number; y: number } {
   if (isRiderSkinId(style)) {
-    return { x: 0.32, y: 0.44 };
+    return { x: 25 / 110, y: 12 / 80 };
   }
   const b = SLICE_SPECS[getLegacyFallbackStyle(style)].shoeBox;
   return { x: b.pivotX / b.sw, y: b.pivotY / b.sh };
@@ -658,7 +667,7 @@ export function getRiderShoeOriginRatio(style: RiderStyleId): { x: number; y: nu
 
 export function getRiderGloveOriginRatio(style: RiderStyleId): { x: number; y: number } {
   if (isRiderSkinId(style)) {
-    return { x: 0.50, y: 0.48 };
+    return { x: 44 / 94, y: 38 / 77 };
   }
   const b = SLICE_SPECS[getLegacyFallbackStyle(style)].gloveBox;
   return { x: b.pivotX / b.sw, y: b.pivotY / b.sh };
@@ -675,9 +684,60 @@ const loadedAtlasSkins = new Set<RiderSkinId>();
 const failedAtlasSkins = new Set<RiderSkinId>();
 const loadingAtlasPromises = new Map<RiderSkinId, Promise<boolean>>();
 
+const loadedProManifests = new Map<RiderSkinId, ProRiderAtlasManifest>();
+const failedProSkins = new Set<RiderSkinId>();
+const loadingProPromises = new Map<RiderSkinId, Promise<boolean>>();
+
 export function isRiderAtlasReady(style: RiderStyleId): boolean {
-  if (!isRiderSkinId(style)) return false;
+  if (!isRiderSkinId(style) || isProRiderSkin(style)) return false;
   return loadedAtlasSkins.has(style) && !failedAtlasSkins.has(style);
+}
+
+export function isProRiderReady(style: RiderStyleId): boolean {
+  if (!isProRiderSkin(style)) return false;
+  return loadedProManifests.has(style) && !failedProSkins.has(style);
+}
+
+export function getProRiderManifest(style: RiderStyleId): ProRiderAtlasManifest | null {
+  if (!isProRiderSkin(style)) return null;
+  return loadedProManifests.get(style) ?? null;
+}
+
+export function getProRiderPoseKey(
+  skinId: RiderSkinId,
+  pose: ProRiderPoseName,
+  helmetOn: boolean
+): string {
+  return `fxp_${skinId}_${pose}${helmetOn ? '_h' : ''}`;
+}
+
+export function getProRiderVisorSheenKey(): string {
+  return 'fxp_visor_sheen';
+}
+
+export function registerVisorSheenTexture(scene: Phaser.Scene): void {
+  const key = getProRiderVisorSheenKey();
+  if (scene.textures.exists(key)) return;
+  const c = makeCanvas(96, 56);
+  const ctx = getCtx(c, false);
+  if (!ctx) return;
+  const grad = ctx.createLinearGradient(12, 6, 84, 44);
+  const col = PRO_RIDER_CONFIG.helmet.visorSheenColor;
+  const r = (col >> 16) & 255;
+  const g = (col >> 8) & 255;
+  const b = col & 255;
+  grad.addColorStop(0, `rgba(${r},${g},${b},0.0)`);
+  grad.addColorStop(0.32, `rgba(${r},${g},${b},${PRO_RIDER_CONFIG.helmet.visorSheenAlpha})`);
+  grad.addColorStop(0.55, `rgba(255,255,255,${Math.min(0.65, PRO_RIDER_CONFIG.helmet.visorSheenAlpha * 1.4)})`);
+  grad.addColorStop(1, `rgba(${r},${g},${b},0.0)`);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(26, 8);
+  ctx.quadraticCurveTo(64, 12, 82, 34);
+  ctx.quadraticCurveTo(56, 40, 18, 22);
+  ctx.closePath();
+  ctx.fill();
+  scene.textures.addCanvas(key, c);
 }
 
 function cropFrameCanvas(
@@ -685,59 +745,111 @@ function cropFrameCanvas(
   frame: RiderAtlasFrame,
   darken = 1.0
 ): HTMLCanvasElement {
-  const c = makeCanvas(frame.w, frame.h);
+  return cropTrimmedFrameCanvas(img, frame, darken);
+}
+
+function cropTrimmedFrameCanvas(
+  img: HTMLImageElement,
+  frame: RiderAtlasFrame,
+  darken = 1.0,
+  opts?: {
+    trimLeft?: number;
+    trimTop?: number;
+    clearRects?: ReadonlyArray<{ x: number; y: number; w: number; h: number }>;
+    clearPoly?: ReadonlyArray<Point2D>;
+  }
+): HTMLCanvasElement {
+  const tl = opts?.trimLeft ?? 0;
+  const tt = opts?.trimTop ?? 0;
+  const sw = Math.max(1, frame.w - tl);
+  const sh = Math.max(1, frame.h - tt);
+  const c = makeCanvas(sw, sh);
   const ctx = getCtx(c, true);
   if (!ctx) return c;
-  ctx.drawImage(img, frame.x, frame.y, frame.w, frame.h, 0, 0, frame.w, frame.h);
+  ctx.drawImage(img, frame.x + tl, frame.y + tt, sw, sh, 0, 0, sw, sh);
+  if (opts?.clearRects) {
+    for (const r of opts.clearRects) {
+      ctx.clearRect(r.x, r.y, r.w, r.h);
+    }
+  }
+  if (opts?.clearPoly && opts.clearPoly.length >= 3) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.beginPath();
+    ctx.moveTo(opts.clearPoly[0].x, opts.clearPoly[0].y);
+    for (let i = 1; i < opts.clearPoly.length; i++) {
+      ctx.lineTo(opts.clearPoly[i].x, opts.clearPoly[i].y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
   if (darken < 1) {
     ctx.save();
     ctx.globalCompositeOperation = 'source-atop';
     ctx.fillStyle = `rgba(4, 7, 14, ${(1 - darken).toFixed(2)})`;
-    ctx.fillRect(0, 0, frame.w, frame.h);
+    ctx.fillRect(0, 0, sw, sh);
     ctx.restore();
   }
   return c;
 }
 
 /**
- * Bakes a trimmed upright/angled atlas limb sprite onto a horizontal bone canvas
- * (+X from `start` joint at `pad` to `end` joint at `pad + targetLen`) with rounded overlap caps.
- * Zero per-frame canvas work or allocations!
+ * Bakes a native 1:1 atlas limb sprite onto a horizontal bone canvas
+ * (+X from `start` joint at `pad` to `end` joint at `pad + boneLen`)
+ * with ZERO stretching or thickness distortion.
  */
-function bakeAtlasBoneCanvas(
+function bakeNativeAtlasBone(
   img: HTMLImageElement,
   frame: RiderAtlasFrame,
+  startPx: Point2D,
+  endPx: Point2D,
   targetBoneLen: number,
-  thicknessScale: number,
-  rotationRad: number,
   darken = 1.0,
-  flipY = false
+  opts?: {
+    trimTop?: number;
+    roundCapStartRadius?: number;
+  }
 ): HTMLCanvasElement {
   const pad = RIDER_PART_PAD_PX;
-  // Determine perpendicular half-thickness so sleeve/pant keeps rich authentic volume
-  const drawLen = targetBoneLen + pad * 1.4;
-  const aspectThick =
-    rotationRad === 0
-      ? (frame.h / Math.max(1, frame.w)) * targetBoneLen
-      : (frame.w / Math.max(1, frame.h)) * targetBoneLen;
-  const drawThick = Math.max(24, aspectThick * thicknessScale);
+  const dx = endPx.x - startPx.x;
+  const dy = endPx.y - startPx.y;
+  const nativeLen = Math.hypot(dx, dy) || 1;
+  const rotRad = -Math.atan2(dy, dx);
+  const scale = targetBoneLen / nativeLen;
 
   const cw = Math.ceil(targetBoneLen + pad * 2);
-  const ch = Math.ceil(drawThick + 20);
+  const ch = Math.ceil(Math.max(frame.w, frame.h) * scale + 28);
   const c = makeCanvas(cw, ch);
   const ctx = getCtx(c, true);
   if (!ctx) return c;
 
+  const tt = opts?.trimTop ?? 0;
   ctx.save();
-  ctx.translate(cw * 0.5, ch * 0.5);
-  if (flipY) ctx.scale(1, -1);
-  ctx.rotate(rotationRad);
-  // Fit sprite uniformly along bone length with slight joint overlap
-  if (Math.abs(Math.sin(rotationRad)) > 0.7) {
-    ctx.drawImage(img, frame.x, frame.y, frame.w, frame.h, -drawThick * 0.5, -drawLen * 0.5, drawThick, drawLen);
-  } else {
-    ctx.drawImage(img, frame.x, frame.y, frame.w, frame.h, -drawLen * 0.5, -drawThick * 0.5, drawLen, drawThick);
+  ctx.translate(pad, ch * 0.5);
+  ctx.rotate(rotRad);
+  ctx.scale(scale, scale);
+
+  if (opts?.roundCapStartRadius) {
+    // Rounded elbow cap so bent arms overlap cleanly with zero flat cut edge
+    const r = opts.roundCapStartRadius;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.rect(-r * 2, 0, frame.w * 2.5, frame.h * 2);
+    ctx.clip();
   }
+
+  ctx.drawImage(
+    img,
+    frame.x,
+    frame.y + tt,
+    frame.w,
+    Math.max(1, frame.h - tt),
+    -startPx.x,
+    -startPx.y + tt,
+    frame.w,
+    Math.max(1, frame.h - tt)
+  );
   ctx.restore();
 
   if (darken < 1) {
@@ -773,7 +885,6 @@ export function registerWhiteHelmetTexture(scene: Phaser.Scene): void {
     const g = d[i + 1];
     const b = d[i + 2];
     const lum = r * 0.299 + g * 0.587 + b * 0.114;
-    // Keep dark smoked visor sleek dark charcoal; convert bright blue shell panels to crisp pearl white!
     if (b > r + 25 && b > g + 10) {
       const lifted = Math.min(250, Math.round(175 + lum * 0.45));
       d[i] = lifted;
@@ -797,11 +908,85 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
 
 /**
  * Lazy-loads ONE FX character atlas (`atlas.json` + `atlas.png`) on demand and registers
- * all bone-oriented part textures once. Safe against concurrent requests; falls back to
- * legacy rider sprites cleanly if loading fails.
+ * all bone-oriented part textures at exact native 1:1 proportions.
  */
+export function ensureProRiderLoaded(scene: Phaser.Scene, style: RiderStyleId): Promise<boolean> {
+  const skinId = resolveSkinForRender(style);
+  if (!isProRiderSkin(skinId)) return Promise.resolve(false);
+  if (loadedProManifests.has(skinId)) return Promise.resolve(true);
+  if (failedProSkins.has(skinId)) return Promise.resolve(false);
+  const existing = loadingProPromises.get(skinId);
+  if (existing) return existing;
+
+  const cfg = RIDER_SKIN_CONFIG[skinId];
+  const promise = (async () => {
+    try {
+      const [manifestRes, atlasImg] = await Promise.all([
+        fetch(cfg.atlasJson),
+        loadImageElement(cfg.atlasPng),
+      ]);
+      if (!manifestRes.ok) throw new Error(`HTTP ${manifestRes.status} for ${cfg.atlasJson}`);
+      const manifest = (await manifestRes.json()) as ProRiderAtlasManifest;
+      if (!scene.sys || !scene.textures) return false;
+
+      registerVisorSheenTexture(scene);
+
+      // Bake BOTH crisp bare-face and hair-clipped Helmet-ON variants ONCE per pose at load time
+      // (zero extra network requests, zero per-frame masking allocations, ZERO hair poking through!)
+      for (const [poseName, frame] of Object.entries(manifest.frames)) {
+        if (!frame) continue;
+        const pName = poseName as ProRiderPoseName;
+
+        const bareCanvas = makeCanvas(frame.w, frame.h);
+        const bCtx = getCtx(bareCanvas, false);
+        if (bCtx) {
+          bCtx.imageSmoothingEnabled = true;
+          bCtx.imageSmoothingQuality = 'high';
+          bCtx.drawImage(atlasImg, frame.x, frame.y, frame.w, frame.h, 0, 0, frame.w, frame.h);
+        }
+        registerCanvas(scene, getProRiderPoseKey(skinId, pName, false), bareCanvas);
+
+        const maskedCanvas = makeCanvas(frame.w, frame.h);
+        const mCtx = getCtx(maskedCanvas, false);
+        if (mCtx) {
+          mCtx.drawImage(bareCanvas, 0, 0);
+          // Erase all hair spikes inside headBbox above hairClipY so Helmet ON hides hair cleanly
+          const bx = Math.floor(frame.headBbox.x0 * frame.w);
+          const by = Math.floor(frame.headBbox.y0 * frame.h);
+          const bw = Math.ceil((frame.headBbox.x1 - frame.headBbox.x0) * frame.w);
+          const clipH = Math.ceil((frame.hairClipY - frame.headBbox.y0) * frame.h);
+          if (bw > 0 && clipH > 0) {
+            mCtx.clearRect(bx, by, bw, clipH);
+          }
+          // Clear rear-side swept hair just below hairClipY (left half of headBbox only)
+          // while keeping chin, face front, and neck fully intact
+          const rearW = Math.round(bw * 0.50);
+          const rearSubY = Math.max(0, by + clipH - 2);
+          const rearSubH = Math.max(0, Math.round((frame.headBbox.y1 - frame.hairClipY) * frame.h * 0.62));
+          if (rearSubH > 0 && rearW > 0) {
+            mCtx.clearRect(bx, rearSubY, rearW, rearSubH);
+          }
+        }
+        registerCanvas(scene, getProRiderPoseKey(skinId, pName, true), maskedCanvas);
+      }
+
+      loadedProManifests.set(skinId, manifest);
+      return true;
+    } catch {
+      failedProSkins.add(skinId);
+      return false;
+    } finally {
+      loadingProPromises.delete(skinId);
+    }
+  })();
+
+  loadingProPromises.set(skinId, promise);
+  return promise;
+}
+
 export function ensureRiderSkinLoaded(scene: Phaser.Scene, style: RiderStyleId): Promise<boolean> {
   const skinId = resolveSkinForRender(style);
+  if (isProRiderSkin(skinId)) return ensureProRiderLoaded(scene, skinId);
   if (loadedAtlasSkins.has(skinId)) return Promise.resolve(true);
   if (failedAtlasSkins.has(skinId)) return Promise.resolve(false);
   const existing = loadingAtlasPromises.get(skinId);
@@ -821,72 +1006,121 @@ export function ensureRiderSkinLoaded(scene: Phaser.Scene, style: RiderStyleId):
       const k = getRiderPartKeys(skinId);
       const f = manifest.frames;
 
-      // Upright head sprites (bare hoodie head for Garage, plain head under helmet in race)
+      // Exact measured pivots in each atlas frame's native pixel coordinates
+      const torsoHip: Point2D = { x: 47.5, y: 128 };
+      const torsoCollar: Point2D = { x: 44.5, y: 30 };
+      const uArmStart: Point2D = { x: 29.5, y: 10 };
+      const uArmEnd: Point2D = { x: 18.5, y: 65 };
+      const fArmStart: Point2D = { x: 19, y: 28 };
+      const fArmEnd: Point2D = { x: 56, y: 74 };
+      const thighStart: Point2D = { x: 29.7, y: 6.4 };
+      const thighEnd: Point2D = { x: 31.3, y: 113.8 };
+      const shinStart: Point2D = { x: 24.8, y: 6.6 };
+      const shinEnd: Point2D = { x: 21.6, y: 115.6 };
+
+      // Register full bare head (for Helmet OFF) AND neck-only mask (for Helmet ON so zero hair pokes out)
       registerCanvas(scene, k.head, cropFrameCanvas(atlasImg, f.head_plain, 1));
+      registerCanvas(
+        scene,
+        k.headNeck,
+        cropTrimmedFrameCanvas(atlasImg, f.head_plain, 1, {
+          clearRects: [
+            { x: 0, y: 0, w: f.head_plain.w, h: Math.round(f.head_plain.h * 0.72) },
+          ],
+        })
+      );
       registerCanvas(scene, k.headHoodie, cropFrameCanvas(atlasImg, f.head_hoodie, 1));
-      // Pelvis / shorts over hip joint
+      // Pelvis / shorts tucked cleanly over hip joint
       registerCanvas(scene, k.pelvis, cropFrameCanvas(atlasImg, f.pelvis, 1));
 
-      // Torso: upright hoodie rotated +90° so bottom hem sits at hip (x=pad) & collar at shoulder (x=pad+torsoLen), facing forward
+      // Torso & limbs baked at exact native 1:1 proportions
       registerCanvas(
         scene,
         k.torso,
-        bakeAtlasBoneCanvas(atlasImg, f.torso, RIDER_IK_BASE_DIMS.torsoLen, 1.05, Math.PI * 0.5, 1)
+        bakeNativeAtlasBone(atlasImg, f.torso, torsoHip, torsoCollar, RIDER_IK_BASE_DIMS.torsoLen, 1)
       );
-
-      // Arms: vertical sleeve sprites rotated -90° so top sits at shoulder/elbow & bottom points along +X
       registerCanvas(
         scene,
         k.upperArm,
-        bakeAtlasBoneCanvas(atlasImg, f.upper_arm, RIDER_IK_BASE_DIMS.upperArmLen, 0.92, -Math.PI * 0.5, 1)
+        bakeNativeAtlasBone(atlasImg, f.upper_arm, uArmStart, uArmEnd, RIDER_IK_BASE_DIMS.upperArmLen, 1)
       );
       registerCanvas(
         scene,
         k.forearm,
-        bakeAtlasBoneCanvas(atlasImg, f.forearm, RIDER_IK_BASE_DIMS.forearmLen, 0.90, -Math.PI * 0.72, 1)
+        bakeNativeAtlasBone(atlasImg, f.forearm, fArmStart, fArmEnd, RIDER_IK_BASE_DIMS.forearmLen, 1, {
+          trimTop: 18,
+          roundCapStartRadius: 19,
+        })
       );
-      registerCanvas(scene, k.glove, cropFrameCanvas(atlasImg, f.hand_grip, 1));
+      // Trim wrist skin stub from gripping hand so sleeve cuff wraps seamlessly into glove
+      const gripOpts = {
+        trimLeft: 12,
+        clearPoly: [
+          { x: 0, y: 0 },
+          { x: 25, y: 0 },
+          { x: 11, y: 17 },
+          { x: 0, y: 34 },
+        ],
+      };
+      registerCanvas(scene, k.glove, cropTrimmedFrameCanvas(atlasImg, f.hand_grip, 1, gripOpts));
       registerCanvas(scene, k.handFist, cropFrameCanvas(atlasImg, f.hand_fist, 1));
 
-      // Legs: vertical pant segments rotated -90° so top sits at hip/knee & bottom points along +X
       registerCanvas(
         scene,
         k.thigh,
-        bakeAtlasBoneCanvas(atlasImg, f.thigh, RIDER_IK_BASE_DIMS.thighLen, 0.98, -Math.PI * 0.5, 1)
+        bakeNativeAtlasBone(atlasImg, f.thigh, thighStart, thighEnd, RIDER_IK_BASE_DIMS.thighLen, 1)
       );
       registerCanvas(
         scene,
         k.shin,
-        bakeAtlasBoneCanvas(atlasImg, f.lower_leg, RIDER_IK_BASE_DIMS.shinLen, 0.90, -Math.PI * 0.5, 1)
+        bakeNativeAtlasBone(atlasImg, f.lower_leg, shinStart, shinEnd, RIDER_IK_BASE_DIMS.shinLen, 1)
       );
-      registerCanvas(scene, k.shoe, cropFrameCanvas(atlasImg, f.shin_shoe, 1));
-      registerCanvas(scene, k.footPeg, cropFrameCanvas(atlasImg, f.foot_peg, 1));
+      // Trim duplicate pant leg above ankle cuff on shin_shoe & stray peg wheel bracket on foot_peg
+      registerCanvas(scene, k.shoe, cropTrimmedFrameCanvas(atlasImg, f.shin_shoe, 1, { trimTop: 44 }));
+      registerCanvas(
+        scene,
+        k.footPeg,
+        cropTrimmedFrameCanvas(atlasImg, f.foot_peg, 1, {
+          trimTop: 36,
+          clearRects: [{ x: 0, y: 60, w: 36, h: 40 }],
+        })
+      );
 
       // Depth-darkened far-side limbs (same atlas, zero extra network requests!)
       registerCanvas(
         scene,
         k.farUpperArm,
-        bakeAtlasBoneCanvas(atlasImg, f.upper_arm, RIDER_IK_BASE_DIMS.upperArmLen, 0.92, -Math.PI * 0.5, 0.72)
+        bakeNativeAtlasBone(atlasImg, f.upper_arm, uArmStart, uArmEnd, RIDER_IK_BASE_DIMS.upperArmLen, 0.72)
       );
       registerCanvas(
         scene,
         k.farForearm,
-        bakeAtlasBoneCanvas(atlasImg, f.forearm, RIDER_IK_BASE_DIMS.forearmLen, 0.90, -Math.PI * 0.72, 0.72)
+        bakeNativeAtlasBone(atlasImg, f.forearm, fArmStart, fArmEnd, RIDER_IK_BASE_DIMS.forearmLen, 0.72, {
+          trimTop: 18,
+          roundCapStartRadius: 19,
+        })
       );
-      registerCanvas(scene, k.farGlove, cropFrameCanvas(atlasImg, f.hand_grip, 0.74));
+      registerCanvas(scene, k.farGlove, cropTrimmedFrameCanvas(atlasImg, f.hand_grip, 0.74, gripOpts));
       registerCanvas(scene, k.farHandFist, cropFrameCanvas(atlasImg, f.hand_fist, 0.74));
       registerCanvas(
         scene,
         k.farThigh,
-        bakeAtlasBoneCanvas(atlasImg, f.thigh, RIDER_IK_BASE_DIMS.thighLen, 0.98, -Math.PI * 0.5, 0.68)
+        bakeNativeAtlasBone(atlasImg, f.thigh, thighStart, thighEnd, RIDER_IK_BASE_DIMS.thighLen, 0.68)
       );
       registerCanvas(
         scene,
         k.farShin,
-        bakeAtlasBoneCanvas(atlasImg, f.lower_leg, RIDER_IK_BASE_DIMS.shinLen, 0.90, -Math.PI * 0.5, 0.68)
+        bakeNativeAtlasBone(atlasImg, f.lower_leg, shinStart, shinEnd, RIDER_IK_BASE_DIMS.shinLen, 0.68)
       );
-      registerCanvas(scene, k.farShoe, cropFrameCanvas(atlasImg, f.shin_shoe, 0.70));
-      registerCanvas(scene, k.farFootPeg, cropFrameCanvas(atlasImg, f.foot_peg, 0.70));
+      registerCanvas(scene, k.farShoe, cropTrimmedFrameCanvas(atlasImg, f.shin_shoe, 0.70, { trimTop: 44 }));
+      registerCanvas(
+        scene,
+        k.farFootPeg,
+        cropTrimmedFrameCanvas(atlasImg, f.foot_peg, 0.70, {
+          trimTop: 36,
+          clearRects: [{ x: 0, y: 60, w: 36, h: 40 }],
+        })
+      );
 
       loadedAtlasSkins.add(skinId);
       return true;

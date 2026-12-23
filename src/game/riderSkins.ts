@@ -16,10 +16,12 @@ export interface RiderSkinConfigEntry {
   helmetTint: number;
   /** Legacy fallback style used only if the skin atlas fails to load */
   fallbackLegacyStyle: 'track_black' | 'track_blue' | 'vest_blue';
+  /** Rendering mode: jointed IK atlas (original 5) or rigid full-body pose atlas (new anime riders) */
+  renderMode?: 'ik_atlas' | 'rigid_pose';
 }
 
 /**
- * Single easy-to-edit config object for all 5 purchasable FX rider characters.
+ * Single easy-to-edit config object for all purchasable FX rider characters.
  * Edit prices or display names here — all UI, economy, validation, and loading read from this.
  */
 export const RIDER_SKIN_CONFIG: Record<RiderSkinId, RiderSkinConfigEntry> = {
@@ -103,6 +105,40 @@ export const RIDER_SKIN_CONFIG: Record<RiderSkinId, RiderSkinConfigEntry> = {
     helmetTint: 0xffffff,
     fallbackLegacyStyle: 'track_blue',
   },
+  fx_pro_black: {
+    id: 'fx_pro_black',
+    name: 'FX Anime Black',
+    shortName: 'Anime B',
+    price: 600,
+    isDefault: false,
+    swatch: '#0F172A',
+    accentSwatch: '#F8FAFC',
+    atlasPng: '/assets/riders/fx_pro_black/atlas.png',
+    atlasJson: '/assets/riders/fx_pro_black/atlas.json',
+    previewImg: '/assets/riders/fx_pro_black/preview.png',
+    helmetKey: 'helmet_black_red',
+    helmetImg: '/assets/sprites/helmet_black_red.png',
+    helmetTint: 0xffffff,
+    fallbackLegacyStyle: 'track_black',
+    renderMode: 'rigid_pose',
+  },
+  fx_pro_green: {
+    id: 'fx_pro_green',
+    name: 'FX Anime Green',
+    shortName: 'Anime G',
+    price: 800,
+    isDefault: false,
+    swatch: '#166534',
+    accentSwatch: '#F8FAFC',
+    atlasPng: '/assets/riders/fx_pro_green/atlas.png',
+    atlasJson: '/assets/riders/fx_pro_green/atlas.json',
+    previewImg: '/assets/riders/fx_pro_green/preview.png',
+    helmetKey: 'helmet_green_black',
+    helmetImg: '/assets/sprites/helmet_green_black.png',
+    helmetTint: 0xffffff,
+    fallbackLegacyStyle: 'track_black',
+    renderMode: 'rigid_pose',
+  },
 };
 
 export const RIDER_SKIN_ORDER: RiderSkinId[] = [
@@ -111,6 +147,8 @@ export const RIDER_SKIN_ORDER: RiderSkinId[] = [
   'fx_blue',
   'fx_green',
   'fx_white',
+  'fx_pro_black',
+  'fx_pro_green',
 ];
 
 export const RIDER_SKIN_LIST: RiderSkinConfigEntry[] = RIDER_SKIN_ORDER.map(
@@ -158,6 +196,10 @@ export const LEGACY_RIDER_TO_SKIN: Record<'track_black' | 'track_blue' | 'vest_b
 
 export function isRiderSkinId(value: unknown): value is RiderSkinId {
   return typeof value === 'string' && value in RIDER_SKIN_CONFIG;
+}
+
+export function isProRiderSkin(value: unknown): value is 'fx_pro_black' | 'fx_pro_green' {
+  return isRiderSkinId(value) && RIDER_SKIN_CONFIG[value].renderMode === 'rigid_pose';
 }
 
 /**
